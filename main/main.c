@@ -4,11 +4,66 @@
 #include "esp_event.h"
 #include "nvs_flash.h"
 #include "wifi_rx.h"
-
+#include <string.h>
+#include "rid_parser.h"
 static const char *TAG = "main";
+
+// Build a fake beacon with one RID element and test the whole path
+static void test_find_rid(void)
+{
+    uint8_t frame[128] = {0};
+    size_t pos = 0;
+
+    frame[0] = 0x80;                 // beacon (rest of header stays 0)
+    pos = 36;                        // elements start here
+
+    frame[pos++] = 0x00;             // SSID element
+    frame[pos++] = 4;
+    memcpy(&frame[pos], "TEST", 4);
+    pos += 4;
+
+    frame[pos++] = 0xDD;             // RID element (vendor specific)
+    frame[pos++] = 8 + 1 * 25;       // length for N = 1
+    frame[pos++] = 0xFA;             // CID
+    frame[pos++] = 0x0B;
+    frame[pos++] = 0xBC;
+    frame[pos++] = 0x0D;             // vendor type
+    frame[pos++] = 0x07;             // message counter
+    frame[pos++] = 0xF2;             // pack header: type 0xF, version 2
+    frame[pos++] = 25;               // single message size
+    frame[pos++] = 1;                // number of messages
+    frame[pos++] = 0x02;             // Basic ID message
+    frame[pos++] = 0x12;
+    memcpy(&frame[pos], "TEST1234567890ABCDEF", 20);
+    pos += 20 + 3;                   // ID + 3 reserved bytes (already 0)
+
+    uint8_t counter;
+    const uint8_t *pack;
+    size_t pack_len;
+    if (!wifi_rx_find_beacon_rid(frame, pos, &counter, &pack, &pack_len)) {
+        ESP_LOGE(TAG, "RID not found");
+        return;
+    }
+    ESP_LOGI(TAG, "RID found: counter %u, pack length %u",
+             (unsigned)counter, (unsigned)pack_len);
+
+    rid_raw_frame_t raw = {0};
+    memcpy(raw.data, pack, pack_len);
+    raw.len = pack_len;
+    raw.msg_counter = counter;
+    raw.transport = RID_TRANSPORT_WIFI_BEACON;
+
+    ODID_UAS_Data uas;
+    rid_parse_status_t status = rid_parser_parse(&raw, &uas);
+    ESP_LOGI(TAG, "Parse status: %s", rid_parser_status_str(status));
+    if (status == RID_PARSE_OK && uas.BasicIDValid[0]) {
+        ESP_LOGI(TAG, "UAS ID: %s", uas.BasicID[0].UASID);
+    }
+}
 
 void app_main(void)
 {
+    test_find_rid();
     // Wi-Fi needs NVS (it stores radio calibration data there)
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {

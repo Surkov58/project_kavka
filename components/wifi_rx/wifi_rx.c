@@ -1,7 +1,14 @@
 #include "wifi_rx.h"
 #include "esp_wifi.h"
 #include "esp_log.h"
+// Elements start after the MAC header (24 B) and fixed fields (12 B)
+#define WIFI_BEACON_IE_START     36
+#define WIFI_IE_VENDOR_SPECIFIC  0xDD
+// CID (3 B) + vendor type (1 B) + counter (1 B)
+#define RID_VENDOR_HEADER_LEN    5
 
+// CID of CEN (FA-0B-BC) and vendor type 0x0D (EN 4709-002, table 20)
+static const uint8_t RID_CID_AND_TYPE[4] = { 0xFA, 0x0B, 0xBC, 0x0D };
 static const char *TAG = "wifi_rx";
 
 // First byte of a beacon frame (frame control)
@@ -45,4 +52,40 @@ void wifi_rx_start(uint8_t channel)
 uint32_t wifi_rx_get_beacon_count(void)
 {
     return s_beacon_count;
+}
+
+bool wifi_rx_find_beacon_rid(const uint8_t *frame, size_t len,
+                             uint8_t *counter, const uint8_t **pack, size_t *pack_len)
+{
+    if (frame == NULL || counter == NULL || pack == NULL || pack_len == NULL ||
+        len < WIFI_BEACON_IE_START) {
+        return false;
+    }
+
+    size_t offset = WIFI_BEACON_IE_START;
+
+    // Go through the elements: type (1 B), length (1 B), data
+    while (offset + 2 <= len) {
+        uint8_t ie_type = frame[offset];
+        uint8_t ie_len  = frame[offset + 1];
+
+        if (offset + 2 + ie_len > len) {
+            // The element is broken, it would go beyond the frame length
+            return false;
+        }
+
+        const uint8_t *ie_data = &frame[offset + 2];
+
+        if (ie_type == WIFI_IE_VENDOR_SPECIFIC &&
+            ie_len > RID_VENDOR_HEADER_LEN &&
+            memcmp(ie_data, RID_CID_AND_TYPE, sizeof(RID_CID_AND_TYPE)) == 0) {
+            *counter  = ie_data[4];
+            *pack     = &ie_data[5];
+            *pack_len = ie_len - RID_VENDOR_HEADER_LEN;
+            return true;
+        }
+
+        offset += 2 + ie_len;   // jump to the next element
+    }
+    return false;
 }
