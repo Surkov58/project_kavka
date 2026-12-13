@@ -1,0 +1,3 @@
+[submodule "components/opendroneid/opendroneid-core-c"]
+	path = components/opendroneid/opendroneid-core-c
+	url = https://github.com/opendroneid/opendroneid-core-c.git
