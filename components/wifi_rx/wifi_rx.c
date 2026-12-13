@@ -60,26 +60,30 @@ static void wifi_rx_callback(void *buf, wifi_promiscuous_pkt_type_t type)
         return;
     }
 
-        if (pkt->payload[0] == WIFI_FRAME_ACTION) {
-        s_action_count++;
-        return;     // NAN will be handled in the next step
-    }
-
-    if (pkt->payload[0] != WIFI_FRAME_BEACON) {
-        return;
-    }
-    s_beacon_count++;
-
     uint8_t counter;
     const uint8_t *pack;
     size_t pack_len;
+    rid_transport_t transport;
+    size_t frame_len = pkt->rx_ctrl.sig_len - WIFI_FCS_LEN;   // safe: checked above
 
-    if (!wifi_rx_find_beacon_rid(pkt->payload, pkt->rx_ctrl.sig_len - WIFI_FCS_LEN,
-                                 &counter, &pack, &pack_len)) {
-        return;     // no RID in this beacon
+    if (pkt->payload[0] == WIFI_FRAME_ACTION) {
+        s_action_count++;
+        if (!wifi_rx_find_nan_rid(pkt->payload, frame_len, &counter, &pack, &pack_len)) {
+            return;     // no RID in this NAN action frame
+        }
+        transport = RID_TRANSPORT_WIFI_NAN;
+    } else if (pkt->payload[0] == WIFI_FRAME_BEACON) {
+        s_beacon_count++;
+        if (!wifi_rx_find_beacon_rid(pkt->payload, frame_len, &counter, &pack, &pack_len)) {
+            return;     // no RID in this beacon
+        }
+        transport = RID_TRANSPORT_WIFI_BEACON;
+    } else {
+        return;         // other frame types are not used
     }
+
     if (pack_len > RID_RAW_FRAME_MAX_LEN) {
-        return;     // too long for our frame
+        return;         // too long for our frame
     }
 
     rid_raw_frame_t frame = {0};
@@ -89,7 +93,7 @@ static void wifi_rx_callback(void *buf, wifi_promiscuous_pkt_type_t type)
     memcpy(frame.src_mac, &pkt->payload[WIFI_SRC_MAC_OFFSET], WIFI_MAC_LEN);
     frame.rssi = pkt->rx_ctrl.rssi;
     frame.wifi_channel = pkt->rx_ctrl.channel;
-    frame.transport = RID_TRANSPORT_WIFI_BEACON;
+    frame.transport = transport;
     frame.timestamp_us = esp_timer_get_time();
 
     if (xQueueSend(s_queue, &frame, 0) != pdTRUE) {
@@ -190,7 +194,6 @@ bool wifi_rx_find_nan_rid(const uint8_t *frame, size_t len,
         return false;
     }
     
-    //         and bytes at NAN_SERVICE_ID_POS must match RID_NAN_SERVICE_ID -> else false
 
     size_t info_len = frame[NAN_SERVICE_INFO_LEN_POS];   // counter (1 B) + message pack
 
@@ -198,7 +201,6 @@ bool wifi_rx_find_nan_rid(const uint8_t *frame, size_t len,
         return false;
     }
     
-    //         NAN_COUNTER_POS + info_len > len -> false (it would go beyond the frame)
 
     *counter  = frame[NAN_COUNTER_POS];
     *pack     = &frame[NAN_PACK_POS];

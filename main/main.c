@@ -118,8 +118,9 @@ static void rid_task(void *arg)
     while (1) {
         if (xQueueReceive(queue, &frame, portMAX_DELAY) == pdTRUE) {
             rid_parse_status_t status = rid_parser_parse(&frame, &uas);
-            ESP_LOGI(TAG, "RID frame: ch %u, RSSI %d, counter %u, "
+                        ESP_LOGI(TAG, "RID frame (%s): ch %u, RSSI %d, counter %u, "
                           "MAC %02X:%02X:%02X:%02X:%02X:%02X, status %s",
+                     frame.transport == RID_TRANSPORT_WIFI_NAN ? "NAN" : "beacon",
                      (unsigned)frame.wifi_channel, frame.rssi, (unsigned)frame.msg_counter,
                      frame.src_mac[0], frame.src_mac[1], frame.src_mac[2],
                      frame.src_mac[3], frame.src_mac[4], frame.src_mac[5],
