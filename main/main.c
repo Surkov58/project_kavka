@@ -14,7 +14,7 @@
 static const char *TAG = "main";
 
 // Build a fake beacon with one RID element and test the whole path
-static void test_find_rid(void)
+static void test_find_rid(QueueHandle_t queue)
 {
     uint8_t frame[128] = {0};
     size_t pos = 0;
@@ -58,11 +58,14 @@ static void test_find_rid(void)
     raw.msg_counter = counter;
     raw.transport = RID_TRANSPORT_WIFI_BEACON;
 
-    ODID_UAS_Data uas;
-    rid_parse_status_t status = rid_parser_parse(&raw, &uas);
-    ESP_LOGI(TAG, "Parse status: %s", rid_parser_status_str(status));
-    if (status == RID_PARSE_OK && uas.BasicIDValid[0]) {
-        ESP_LOGI(TAG, "UAS ID: %s", uas.BasicID[0].UASID);
+    // Test values, so we can check the log in rid_task
+    const uint8_t test_mac[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF };
+    memcpy(raw.src_mac, test_mac, sizeof(test_mac));
+    raw.rssi = -65;
+    raw.wifi_channel = 6;
+
+    if (xQueueSend(queue, &raw, 0) != pdTRUE) {
+        ESP_LOGE(TAG, "Test frame not sent");
     }
 }
 
@@ -90,7 +93,6 @@ static void rid_task(void *arg)
 
 void app_main(void)
 {
-    test_find_rid();
     // Wi-Fi needs NVS (it stores radio calibration data there)
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -114,6 +116,7 @@ void app_main(void)
     }
 
     wifi_rx_start(1, queue);  // listen on channel 1
+    test_find_rid(queue);  // send a test frame to the queue
 
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
