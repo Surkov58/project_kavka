@@ -157,6 +157,7 @@ void app_main(void)
     }
 
     wifi_rx_start(6, queue);  // listen on channel 6
+    wifi_rx_start_channel_hop();
     test_find_rid(queue);  // send a test frame to the queue
     test_find_nan(queue);
 

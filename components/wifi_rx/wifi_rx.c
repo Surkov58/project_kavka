@@ -4,6 +4,7 @@
 #include <string.h>
 #include "esp_timer.h"
 #include "rid_parser.h"
+#include "freertos/task.h"
 // Elements start after the MAC header (24 B) and fixed fields (12 B)
 #define WIFI_BEACON_IE_START     36
 #define WIFI_IE_VENDOR_SPECIFIC  0xDD
@@ -40,6 +41,15 @@ static volatile uint32_t s_dropped_count = 0;
 // Transmitter MAC address (Address 2) starts at byte 10
 #define WIFI_SRC_MAC_OFFSET  10
 #define WIFI_MAC_LEN         6
+// Channel hopping (EN 4709-002): NAN only on channel 6, beacon on any channel
+#define WIFI_NAN_CHANNEL        6
+#define WIFI_DWELL_NAN_MS       1100   // dynamic data at least every 1 s (5.6)
+#define WIFI_DWELL_OTHER_MS     250    // beacon interval <= 200 TU (5.6)
+#define WIFI_HOP_TASK_STACK     3072   // bytes (ESP_LOGW needs stack)
+#define WIFI_HOP_TASK_PRIORITY  5
+
+// Visit order: channel 6 after every two other channels
+static const uint8_t HOP_CHANNELS[] = { 6, 1, 2, 6, 3, 4, 6, 5, 7, 6, 8, 9, 6, 10, 11, 6, 12, 13 };
 // Number of received action frames (written by the callback)
 static volatile uint32_t s_action_count = 0;
 // Number of received beacons (written by the callback)
@@ -114,6 +124,8 @@ void wifi_rx_start(uint8_t channel, QueueHandle_t queue)
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_NULL));
+    // Default country "01" allows only channels 1-11, Czech Republic allows 1-13
+    ESP_ERROR_CHECK(esp_wifi_set_country_code("CZ", false));
 
     // Receive only management frames (beacons, action frames)
     wifi_promiscuous_filter_t filter = { .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT };
@@ -206,4 +218,41 @@ bool wifi_rx_find_nan_rid(const uint8_t *frame, size_t len,
     *pack     = &frame[NAN_PACK_POS];
     *pack_len = info_len - 1;
     return true;
+}
+
+// Task that switches Wi-Fi channels in the order of HOP_CHANNELS
+static void wifi_rx_hop_task(void *arg)
+{
+    size_t index = 0;
+
+    while (1) {
+        uint8_t channel = HOP_CHANNELS[index];
+
+        if (esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to set channel %d", channel);
+        }
+
+        // Stay longer on channel 6 (NAN), shorter on the others
+        if (channel == WIFI_NAN_CHANNEL) {
+            vTaskDelay(pdMS_TO_TICKS(WIFI_DWELL_NAN_MS));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(WIFI_DWELL_OTHER_MS));
+        }
+
+        // Next channel; after the last one start again from the first
+        index++;
+        if (index >= sizeof(HOP_CHANNELS)) {
+            index = 0;
+        }
+    }
+}
+
+void wifi_rx_start_channel_hop(void)
+{
+    if (xTaskCreate(wifi_rx_hop_task, "wifi_hop", WIFI_HOP_TASK_STACK, NULL,
+                    WIFI_HOP_TASK_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create hop task");
+        return;
+    }
+    ESP_LOGI(TAG, "Channel hopping started");
 }
