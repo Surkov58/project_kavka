@@ -27,4 +27,10 @@ uint32_t wifi_rx_get_action_count(void);
 bool wifi_rx_find_beacon_rid(const uint8_t *frame, size_t len,
                              uint8_t *counter, const uint8_t **pack, size_t *pack_len);
 
-#endif // WIFI_RX_H
+                             
+// Find the RID message pack in a NAN action frame.
+// len = frame length without the 4 byte FCS. Outputs are the same as above.
+bool wifi_rx_find_nan_rid(const uint8_t *frame, size_t len,
+                          uint8_t *counter, const uint8_t **pack, size_t *pack_len);
+                          
+ #endif // WIFI_RX_H

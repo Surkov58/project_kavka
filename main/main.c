@@ -69,6 +69,46 @@ static void test_find_rid(QueueHandle_t queue)
     }
 }
 
+// Build a NAN frame with the library and test our NAN search
+static void test_find_nan(QueueHandle_t queue)
+{
+    static ODID_UAS_Data uas;   // big struct, keep it off the stack
+    odid_initUasData(&uas);
+    uas.BasicID[0].UAType = ODID_UATYPE_HELICOPTER_OR_MULTIROTOR;
+    uas.BasicID[0].IDType = ODID_IDTYPE_SERIAL_NUMBER;
+    strncpy(uas.BasicID[0].UASID, "TEST-NAN-01", ODID_ID_SIZE);
+    uas.BasicIDValid[0] = 1;
+
+    const char test_mac[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
+    uint8_t frame[256];
+    int frame_len = odid_wifi_build_message_pack_nan_action_frame(&uas, test_mac, 9,
+                                                                  frame, sizeof(frame));
+    if (frame_len < 0) {
+        ESP_LOGE(TAG, "NAN test frame not built");
+        return;
+    }
+
+    uint8_t counter;
+    const uint8_t *pack;
+    size_t pack_len;
+    if (!wifi_rx_find_nan_rid(frame, frame_len, &counter, &pack, &pack_len)) {
+        ESP_LOGE(TAG, "NAN RID not found");
+        return;
+    }
+    ESP_LOGI(TAG, "NAN RID found: counter %u, pack length %u",
+             (unsigned)counter, (unsigned)pack_len);
+
+    rid_raw_frame_t raw = {0};
+    memcpy(raw.data, pack, pack_len);
+    raw.len = pack_len;
+    raw.msg_counter = counter;
+    memcpy(raw.src_mac, &frame[10], sizeof(raw.src_mac));   // transmitter MAC
+    raw.transport = RID_TRANSPORT_WIFI_NAN;
+    if (xQueueSend(queue, &raw, 0) != pdTRUE) {
+        ESP_LOGE(TAG, "NAN test frame not sent");
+    }
+}
+
 static void rid_task(void *arg)
 {
     QueueHandle_t queue = (QueueHandle_t)arg;
@@ -117,6 +157,7 @@ void app_main(void)
 
     wifi_rx_start(6, queue);  // listen on channel 6
     test_find_rid(queue);  // send a test frame to the queue
+    test_find_nan(queue);
 
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());

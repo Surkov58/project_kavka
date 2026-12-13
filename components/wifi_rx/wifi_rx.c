@@ -12,6 +12,19 @@
 
 // CID of CEN (FA-0B-BC) and vendor type 0x0D (EN 4709-002, table 20)
 static const uint8_t RID_CID_AND_TYPE[4] = { 0xFA, 0x0B, 0xBC, 0x0D };
+// NAN service discovery frame (EN 4709-002, table 18): byte positions
+#define NAN_SDF_HEADER_POS        24   // category, action, Wi-Fi Alliance OUI, OUI type
+#define NAN_ATTR_ID_POS           30   // first attribute (service descriptor)
+#define NAN_SERVICE_ID_POS        33
+#define NAN_SERVICE_INFO_LEN_POS  42   // length of counter + message pack
+#define NAN_COUNTER_POS           43
+#define NAN_PACK_POS              44
+#define NAN_ATTR_SERVICE_DESCRIPTOR 0x03
+
+// Public action (0x04), vendor specific (0x09), Wi-Fi Alliance OUI, NAN (0x13)
+static const uint8_t NAN_SDF_HEADER[6] = { 0x04, 0x09, 0x50, 0x6F, 0x9A, 0x13 };
+// Service ID of "org.opendroneid.remoteid" (EN 4709-002, table 18)
+static const uint8_t RID_NAN_SERVICE_ID[6] = { 0x88, 0x69, 0x19, 0x9D, 0x92, 0x09 };
 static const char *TAG = "wifi_rx";
 static QueueHandle_t s_queue = NULL;
 static volatile uint32_t s_dropped_count = 0;
@@ -158,4 +171,37 @@ bool wifi_rx_find_beacon_rid(const uint8_t *frame, size_t len,
 uint32_t wifi_rx_get_action_count(void)
 {
     return s_action_count;
+}
+
+bool wifi_rx_find_nan_rid(const uint8_t *frame, size_t len,
+                          uint8_t *counter, const uint8_t **pack, size_t *pack_len)
+{
+    if (frame == NULL || counter == NULL || pack == NULL || pack_len == NULL ||
+        len < NAN_PACK_POS) {
+        return false;
+    }
+
+    if (memcmp(&frame[NAN_SDF_HEADER_POS], NAN_SDF_HEADER, sizeof(NAN_SDF_HEADER)) != 0) {
+        return false;
+    }
+    
+    if (frame[NAN_ATTR_ID_POS] != NAN_ATTR_SERVICE_DESCRIPTOR ||
+        memcmp(&frame[NAN_SERVICE_ID_POS], RID_NAN_SERVICE_ID, sizeof(RID_NAN_SERVICE_ID)) != 0) {
+        return false;
+    }
+    
+    //         and bytes at NAN_SERVICE_ID_POS must match RID_NAN_SERVICE_ID -> else false
+
+    size_t info_len = frame[NAN_SERVICE_INFO_LEN_POS];   // counter (1 B) + message pack
+
+    if (info_len < 2 || NAN_COUNTER_POS + info_len > len) {
+        return false;
+    }
+    
+    //         NAN_COUNTER_POS + info_len > len -> false (it would go beyond the frame)
+
+    *counter  = frame[NAN_COUNTER_POS];
+    *pack     = &frame[NAN_PACK_POS];
+    *pack_len = info_len - 1;
+    return true;
 }
