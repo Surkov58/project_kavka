@@ -73,10 +73,18 @@ static void rid_task(void *arg)
     static ODID_UAS_Data uas;   // big struct, keep it off the stack
 
     while (1) {
-        xQueueReceive(queue, &frame, portMAX_DELAY);
-        // TODO D: call rid_parser_parse(&frame, &uas) and log:
-        //         status, counter, channel, RSSI, MAC
-        //         and the UAS ID if the status is OK
+        if (xQueueReceive(queue, &frame, portMAX_DELAY) == pdTRUE) {
+            rid_parse_status_t status = rid_parser_parse(&frame, &uas);
+            ESP_LOGI(TAG, "RID frame: ch %u, RSSI %d, counter %u, "
+                          "MAC %02X:%02X:%02X:%02X:%02X:%02X, status %s",
+                     (unsigned)frame.wifi_channel, frame.rssi, (unsigned)frame.msg_counter,
+                     frame.src_mac[0], frame.src_mac[1], frame.src_mac[2],
+                     frame.src_mac[3], frame.src_mac[4], frame.src_mac[5],
+                     rid_parser_status_str(status));
+            if (status == RID_PARSE_OK && uas.BasicIDValid[0]) {
+                ESP_LOGI(TAG, "UAS ID: %s", uas.BasicID[0].UASID);
+            }
+        }
     }
 }
 
@@ -100,7 +108,10 @@ void app_main(void)
         return;
     }
 
-    xTaskCreate(rid_task, "rid_task", RID_TASK_STACK, queue, RID_TASK_PRIORITY, NULL);
+        if (xTaskCreate(rid_task, "rid_task", RID_TASK_STACK, queue, RID_TASK_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create rid_task");
+        return;
+    }
 
     wifi_rx_start(1, queue);  // listen on channel 1
 
