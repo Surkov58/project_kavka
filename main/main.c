@@ -6,6 +6,11 @@
 #include "wifi_rx.h"
 #include <string.h>
 #include "rid_parser.h"
+#include "freertos/queue.h"
+
+#define RID_QUEUE_LEN     10
+#define RID_TASK_STACK    4096   // bytes (ESP-IDF counts stack in bytes)
+#define RID_TASK_PRIORITY 5
 static const char *TAG = "main";
 
 // Build a fake beacon with one RID element and test the whole path
@@ -61,6 +66,20 @@ static void test_find_rid(void)
     }
 }
 
+static void rid_task(void *arg)
+{
+    QueueHandle_t queue = (QueueHandle_t)arg;
+    rid_raw_frame_t frame;
+    static ODID_UAS_Data uas;   // big struct, keep it off the stack
+
+    while (1) {
+        xQueueReceive(queue, &frame, portMAX_DELAY);
+        // TODO D: call rid_parser_parse(&frame, &uas) and log:
+        //         status, counter, channel, RSSI, MAC
+        //         and the UAS ID if the status is OK
+    }
+}
+
 void app_main(void)
 {
     test_find_rid();
@@ -75,10 +94,19 @@ void app_main(void)
     // Wi-Fi driver sends its events to the default event loop
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    wifi_rx_start(6);
+    QueueHandle_t queue = xQueueCreate(RID_QUEUE_LEN, sizeof(rid_raw_frame_t));
+    if (queue == NULL) {
+        ESP_LOGE(TAG, "Failed to create queue");
+        return;
+    }
+
+    xTaskCreate(rid_task, "rid_task", RID_TASK_STACK, queue, RID_TASK_PRIORITY, NULL);
+
+    wifi_rx_start(1, queue);  // listen on channel 1
 
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
+        ESP_LOGI(TAG, "RID frames dropped: %lu", (unsigned long)wifi_rx_get_dropped_count());
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

@@ -1,6 +1,7 @@
 #include "wifi_rx.h"
 #include "esp_wifi.h"
 #include "esp_log.h"
+#include <string.h>
 // Elements start after the MAC header (24 B) and fixed fields (12 B)
 #define WIFI_BEACON_IE_START     36
 #define WIFI_IE_VENDOR_SPECIFIC  0xDD
@@ -10,6 +11,8 @@
 // CID of CEN (FA-0B-BC) and vendor type 0x0D (EN 4709-002, table 20)
 static const uint8_t RID_CID_AND_TYPE[4] = { 0xFA, 0x0B, 0xBC, 0x0D };
 static const char *TAG = "wifi_rx";
+static QueueHandle_t s_queue = NULL;
+static volatile uint32_t s_dropped_count = 0;
 
 // First byte of a beacon frame (frame control)
 #define WIFI_FRAME_BEACON 0x80
@@ -31,8 +34,14 @@ static void wifi_rx_callback(void *buf, wifi_promiscuous_pkt_type_t type)
  
 }
 
-void wifi_rx_start(uint8_t channel)
+void wifi_rx_start(uint8_t channel, QueueHandle_t queue)
 {
+    if (queue == NULL) {
+        ESP_LOGE(TAG, "Queue is NULL");
+        return;
+    }
+    s_queue = queue;
+    
     // Start Wi-Fi without station or access point mode (we only listen)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -52,6 +61,12 @@ void wifi_rx_start(uint8_t channel)
 uint32_t wifi_rx_get_beacon_count(void)
 {
     return s_beacon_count;
+}
+
+uint32_t wifi_rx_get_dropped_count(void)
+{
+    return s_dropped_count;
+
 }
 
 bool wifi_rx_find_beacon_rid(const uint8_t *frame, size_t len,

@@ -5,8 +5,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-// Start Wi-Fi in promiscuous mode and listen on one channel
-void wifi_rx_start(uint8_t channel);
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+
+// Start the sniffer. Found RID frames are sent to the queue as rid_raw_frame_t.
+void wifi_rx_start(uint8_t channel, QueueHandle_t queue); 
+
+// Number of RID frames lost because the queue was full.
+uint32_t wifi_rx_get_dropped_count(void);
 
 // Number of beacon frames received since start
 uint32_t wifi_rx_get_beacon_count(void);
