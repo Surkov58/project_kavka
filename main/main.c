@@ -115,7 +115,7 @@ void app_main(void)
         return;
     }
 
-    wifi_rx_start(1, queue);  // listen on channel 1
+    wifi_rx_start(6, queue);  // listen on channel 6
     test_find_rid(queue);  // send a test frame to the queue
 
     while (1) {
