@@ -2,6 +2,8 @@
 #include "esp_wifi.h"
 #include "esp_log.h"
 #include <string.h>
+#include "esp_timer.h"
+#include "rid_parser.h"
 // Elements start after the MAC header (24 B) and fixed fields (12 B)
 #define WIFI_BEACON_IE_START     36
 #define WIFI_IE_VENDOR_SPECIFIC  0xDD
@@ -16,22 +18,61 @@ static volatile uint32_t s_dropped_count = 0;
 
 // First byte of a beacon frame (frame control)
 #define WIFI_FRAME_BEACON 0x80
-
+// Every received frame ends with a 4 B checksum (FCS), sig_len includes it
+#define WIFI_FCS_LEN         4
+// Shortest beacon we can search: header + fixed fields + FCS
+#define WIFI_MIN_FRAME_LEN   (WIFI_BEACON_IE_START + WIFI_FCS_LEN)
+// Transmitter MAC address (Address 2) starts at byte 10
+#define WIFI_SRC_MAC_OFFSET  10
+#define WIFI_MAC_LEN         6
 // Number of received beacons (written by the callback)
 static volatile uint32_t s_beacon_count = 0;
 
 // Called by the Wi-Fi driver for every received frame. Must be short.
 static void wifi_rx_callback(void *buf, wifi_promiscuous_pkt_type_t type)
 {
-    if (type != WIFI_PKT_MGMT) {
+    if (buf == NULL || type != WIFI_PKT_MGMT || s_queue == NULL) {
         return;
     }
     const wifi_promiscuous_pkt_t *pkt = (const wifi_promiscuous_pkt_t *)buf;
-
-    if (pkt->payload[0] == WIFI_FRAME_BEACON) {
-        s_beacon_count++;
+    if (pkt->rx_ctrl.rx_state != 0) {
+        return;
     }
- 
+
+    if (pkt->rx_ctrl.sig_len < WIFI_MIN_FRAME_LEN) {
+        return;
+    }
+
+    if (pkt->payload[0] != WIFI_FRAME_BEACON) {
+        return;
+    }
+    s_beacon_count++;
+
+    uint8_t counter;
+    const uint8_t *pack;
+    size_t pack_len;
+
+    if (!wifi_rx_find_beacon_rid(pkt->payload, pkt->rx_ctrl.sig_len - WIFI_FCS_LEN,
+                                 &counter, &pack, &pack_len)) {
+        return;     // no RID in this beacon
+    }
+    if (pack_len > RID_RAW_FRAME_MAX_LEN) {
+        return;     // too long for our frame
+    }
+
+    rid_raw_frame_t frame = {0};
+    memcpy(frame.data, pack, pack_len);
+    frame.len = pack_len;
+    frame.msg_counter = counter;
+    memcpy(frame.src_mac, &pkt->payload[WIFI_SRC_MAC_OFFSET], WIFI_MAC_LEN);
+    frame.rssi = pkt->rx_ctrl.rssi;
+    frame.wifi_channel = pkt->rx_ctrl.channel;
+    frame.transport = RID_TRANSPORT_WIFI_BEACON;
+    frame.timestamp_us = esp_timer_get_time();
+
+    if (xQueueSend(s_queue, &frame, 0) != pdTRUE) {
+        s_dropped_count++;
+    }
 }
 
 void wifi_rx_start(uint8_t channel, QueueHandle_t queue)
