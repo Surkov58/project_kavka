@@ -17,6 +17,9 @@ uint32_t wifi_rx_get_dropped_count(void);
 // Number of beacon frames received since start
 uint32_t wifi_rx_get_beacon_count(void);
 
+// Number of action frames received since start (NAN uses action frames)
+uint32_t wifi_rx_get_action_count(void);
+
 // Find the RID element in a beacon frame.
 // len = frame length without the 4 byte FCS.
 // Returns true if found: *counter = message counter,

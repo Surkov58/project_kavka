@@ -18,6 +18,8 @@ static volatile uint32_t s_dropped_count = 0;
 
 // First byte of a beacon frame (frame control)
 #define WIFI_FRAME_BEACON 0x80
+// First byte of an action frame (NAN uses it)
+#define WIFI_FRAME_ACTION 0xD0
 // Every received frame ends with a 4 B checksum (FCS), sig_len includes it
 #define WIFI_FCS_LEN         4
 // Shortest beacon we can search: header + fixed fields + FCS
@@ -25,6 +27,8 @@ static volatile uint32_t s_dropped_count = 0;
 // Transmitter MAC address (Address 2) starts at byte 10
 #define WIFI_SRC_MAC_OFFSET  10
 #define WIFI_MAC_LEN         6
+// Number of received action frames (written by the callback)
+static volatile uint32_t s_action_count = 0;
 // Number of received beacons (written by the callback)
 static volatile uint32_t s_beacon_count = 0;
 
@@ -41,6 +45,11 @@ static void wifi_rx_callback(void *buf, wifi_promiscuous_pkt_type_t type)
 
     if (pkt->rx_ctrl.sig_len < WIFI_MIN_FRAME_LEN) {
         return;
+    }
+
+        if (pkt->payload[0] == WIFI_FRAME_ACTION) {
+        s_action_count++;
+        return;     // NAN will be handled in the next step
     }
 
     if (pkt->payload[0] != WIFI_FRAME_BEACON) {
@@ -144,4 +153,9 @@ bool wifi_rx_find_beacon_rid(const uint8_t *frame, size_t len,
         offset += 2 + ie_len;   // jump to the next element
     }
     return false;
+}
+
+uint32_t wifi_rx_get_action_count(void)
+{
+    return s_action_count;
 }
