@@ -1,28 +1,29 @@
-#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
-#include "rid_parser.h"
+#include "esp_event.h"
+#include "nvs_flash.h"
+#include "wifi_rx.h"
 
 static const char *TAG = "main";
 
 void app_main(void)
 {
-    rid_raw_frame_t frame = {0};   // all bytes set to 0
-    ODID_UAS_Data uas;
+    // Wi-Fi needs NVS (it stores radio calibration data there)
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
 
-    // Basic ID message (type 0x0) built by hand according to EN 4709-002
-    frame.data[0] = 0x02;  // TODO: header = message type + protocol version
-    frame.data[1] = 0x12;  // TODO: ID type + UA type
-    memcpy(&frame.data[2], "TEST1234567890ABCDEF", 20);  // UAS ID, 20 characters
-    // bytes 22-24 are reserved and stay 0
+    // Wi-Fi driver sends its events to the default event loop
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    frame.len = ODID_MESSAGE_SIZE;
-    frame.transport = RID_TRANSPORT_BLE4_LEGACY;
+    wifi_rx_start(6);
 
-    rid_parse_status_t status = rid_parser_parse(&frame, &uas);
-    ESP_LOGI(TAG, "Parse status: %s", rid_parser_status_str(status));
-
-    if (status == RID_PARSE_OK && uas.BasicIDValid[0]) {
-        ESP_LOGI(TAG, "UA type: %d, ID type: %d, UAS ID: %s",
-                 uas.BasicID[0].UAType, uas.BasicID[0].IDType, uas.BasicID[0].UASID);
+    while (1) {
+        ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
