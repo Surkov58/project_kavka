@@ -35,3 +35,65 @@ uint32_t drone_tracker_get_table_full_count(void)
 {
     return s_table_full_count;
 }
+
+// Find the record that already has this MAC for some transport. Returns -1 if none.
+static int find_by_mac(const uint8_t *mac)
+{
+        for (int i = 0; i < DRONE_TRACKER_MAX_DRONES; i++) {
+        if (!s_drones[i].in_use) {
+            continue;                 // free record, skip it
+        }
+        for (int t = 0; t < DRONE_TRACKER_TRANSPORT_COUNT; t++) {
+            if ((s_drones[i].transport_mask & (1 << t)) != 0 &&
+                memcmp(s_drones[i].mac[t], mac, DRONE_TRACKER_MAC_LEN) == 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+// Find the first free record. Returns -1 if the table is full.
+static int find_free(void)
+{
+    for (int i = 0; i < DRONE_TRACKER_MAX_DRONES; i++) {
+        if (!s_drones[i].in_use) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_t *out_index)
+{
+    if (frame == NULL || frame->transport >= DRONE_TRACKER_TRANSPORT_COUNT) {
+        return DRONE_UPDATE_INVALID_ARG;
+    }
+
+    drone_update_status_t status = DRONE_UPDATE_EXISTING;
+    int idx = find_by_mac(frame->src_mac);
+    if (idx < 0) {
+        idx = find_free();
+        if (idx < 0) {
+            s_table_full_count++;
+            return DRONE_UPDATE_TABLE_FULL;
+
+        }
+        memset(&s_drones[idx], 0, sizeof(s_drones[idx]));
+        s_drones[idx].in_use = true;
+        s_drones[idx].first_seen_us = frame->timestamp_us;
+        status = DRONE_UPDATE_NEW;
+    }
+
+    drone_record_t *rec = &s_drones[idx];
+    memcpy(rec->mac[frame->transport], frame->src_mac, DRONE_TRACKER_MAC_LEN);
+    rec->transport_mask |= (1 << frame->transport);
+    rec->last_seen_us = frame->timestamp_us;
+    rec->last_rssi    = frame->rssi;
+    rec->frame_count++;
+
+    if (out_index != NULL) {
+        *out_index = (uint32_t)idx;
+    }
+    return status;
+}

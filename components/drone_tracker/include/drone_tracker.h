@@ -38,6 +38,13 @@ typedef struct {
     ODID_UAS_Data uas;               // merged data; only sections with a Valid flag are copied
 } drone_record_t;
 
+// Result of drone_tracker_update()
+typedef enum {
+    DRONE_UPDATE_NEW = 0,        // a new record was created
+    DRONE_UPDATE_EXISTING,       // the frame was added to an existing record
+    DRONE_UPDATE_TABLE_FULL,     // no free record, the frame was not stored
+    DRONE_UPDATE_INVALID_ARG     // NULL frame or unknown transport
+} drone_update_status_t;
 // The masks must be large enough for all slots and transports
 _Static_assert(DRONE_SLOT_COUNT <= 16, "counter_mask is too small");
 _Static_assert(DRONE_TRACKER_TRANSPORT_COUNT <= 8, "transport_mask is too small");
@@ -50,5 +57,8 @@ uint32_t drone_tracker_get_count(void);
 const drone_record_t *drone_tracker_get(uint32_t index);
 // How many new drones were not stored because the table was full
 uint32_t drone_tracker_get_table_full_count(void);
+// Find the record for the frame's MAC (any transport) or create a new one.
+// Updates last_seen, RSSI and frame count. out_index (may be NULL) gets the table position.
+drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_t *out_index);
 
 #endif

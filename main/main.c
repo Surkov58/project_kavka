@@ -163,6 +163,76 @@ static const char *rid_transport_str(rid_transport_t transport)
     default:                        return "unknown";
     }
 }
+
+// Log a failed tracker check and return the result
+static bool tracker_check(bool ok, const char *what)
+{
+    if (!ok) {
+        ESP_LOGE(TAG, "Tracker test failed: %s", what);
+    }
+    return ok;
+}
+
+// Fill a test frame with MAC 02:00:00:00:00:<mac_last>
+static void make_tracker_frame(rid_raw_frame_t *frame, uint8_t mac_last,
+                               rid_transport_t transport, int64_t time_us)
+{
+    const uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, mac_last};
+    memset(frame, 0, sizeof(*frame));
+    memcpy(frame->src_mac, mac, sizeof(mac));
+    frame->transport = transport;
+    frame->rssi = -50;
+    frame->timestamp_us = time_us;
+}
+
+// Test of drone_tracker_update (step 2)
+static void test_tracker_update(void)
+{
+    static rid_raw_frame_t frame;    // static: keep about 280 B off the stack
+    uint32_t index = 0;
+    bool ok = true;
+
+    drone_tracker_init();
+
+    // 1. Beacon from MAC ...:01 -> new record
+    make_tracker_frame(&frame, 0x01, RID_TRANSPORT_WIFI_BEACON, 1000);
+    ok &= tracker_check(drone_tracker_update(&frame, &index) == DRONE_UPDATE_NEW, "1 new beacon");
+
+    // 2. NAN from the same MAC -> same record, two transports
+    make_tracker_frame(&frame, 0x01, RID_TRANSPORT_WIFI_NAN, 2000);
+    ok &= tracker_check(drone_tracker_update(&frame, &index) == DRONE_UPDATE_EXISTING, "2 NAN same MAC");
+    const drone_record_t *rec = drone_tracker_get(index);
+    ok &= tracker_check(rec != NULL && rec->frame_count == 2 &&
+                        rec->first_seen_us == 1000 && rec->last_seen_us == 2000 &&
+                        rec->transport_mask == ((1 << RID_TRANSPORT_WIFI_BEACON) |
+                                                (1 << RID_TRANSPORT_WIFI_NAN)), "2 record content");
+
+    // 3. BLE 4 from another MAC -> second record
+    make_tracker_frame(&frame, 0x02, RID_TRANSPORT_BLE4_LEGACY, 3000);
+    ok &= tracker_check(drone_tracker_update(&frame, &index) == DRONE_UPDATE_NEW, "3 new BLE 4");
+
+    // 4. MAC 00:00:00:00:00:00 must not match empty transport slots -> new record
+    memset(&frame, 0, sizeof(frame));
+    frame.transport = RID_TRANSPORT_BLE5;
+    ok &= tracker_check(drone_tracker_update(&frame, &index) == DRONE_UPDATE_NEW, "4 zero MAC");
+    ok &= tracker_check(drone_tracker_get_count() == 3, "4 count 3");
+
+    // 5. Fill the table, then one more drone -> table full
+    for (uint32_t i = 0; i < DRONE_TRACKER_MAX_DRONES - 3; i++) {
+        make_tracker_frame(&frame, (uint8_t)(0x10 + i), RID_TRANSPORT_WIFI_BEACON, 4000);
+        drone_tracker_update(&frame, NULL);
+    }
+    make_tracker_frame(&frame, 0xFF, RID_TRANSPORT_WIFI_BEACON, 5000);
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_TABLE_FULL, "5 table full");
+    ok &= tracker_check(drone_tracker_get_count() == DRONE_TRACKER_MAX_DRONES, "5 count 32");
+    ok &= tracker_check(drone_tracker_get_table_full_count() == 1, "5 full count 1");
+
+    // 6. NULL frame
+    ok &= tracker_check(drone_tracker_update(NULL, NULL) == DRONE_UPDATE_INVALID_ARG, "6 NULL frame");
+
+    ESP_LOGI(TAG, "Tracker update test: %s", ok ? "PASSED" : "FAILED");
+    drone_tracker_init();            // leave an empty table
+}
 static void rid_task(void *arg)
 {
     QueueHandle_t queue = (QueueHandle_t)arg;
@@ -218,9 +288,7 @@ void app_main(void)
     test_find_nan(queue);
     test_find_ble(queue);
     drone_tracker_init();
-    ESP_LOGI(TAG, "Tracker: %u drones, record size %u B, get(0) %s",
-             (unsigned)drone_tracker_get_count(), (unsigned)sizeof(drone_record_t),
-             drone_tracker_get(0) == NULL ? "NULL" : "not NULL");
+    test_tracker_update();
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
