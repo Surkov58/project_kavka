@@ -287,6 +287,72 @@ static void test_tracker_counter(void)
     ESP_LOGI(TAG, "Tracker counter test: %s", ok ? "PASSED" : "FAILED");
     drone_tracker_init();            // leave an empty table
 }
+
+// Test of drone_tracker_merge_data (step 4a)
+static void test_tracker_merge_data(void)
+{
+    static rid_raw_frame_t frame;    // static: keep it off the stack
+    static ODID_UAS_Data uas;        // about 1 KB
+    uint32_t index = 0;
+    bool ok = true;
+
+    drone_tracker_init();
+    make_tracker_frame(&frame, 0x01, RID_TRANSPORT_BLE4_LEGACY, 1000);
+    drone_tracker_update(&frame, &index);
+    const drone_record_t *rec = drone_tracker_get(index);
+
+    // 1. Location only -> stored, no Basic ID yet
+    odid_initUasData(&uas);
+    uas.LocationValid = 1;
+    uas.Location.Latitude = 49.8;
+    ok &= tracker_check(drone_tracker_merge_data(index, &uas), "1 merge returns true");
+    ok &= tracker_check(rec->uas.LocationValid && rec->uas.Location.Latitude == 49.8 &&
+                        !rec->uas.BasicIDValid[0], "1 location stored");
+
+    // 2. Serial number (parser puts it into BasicID[0]) -> location stays
+    odid_initUasData(&uas);
+    uas.BasicIDValid[0] = 1;
+    uas.BasicID[0].IDType = ODID_IDTYPE_SERIAL_NUMBER;
+    strcpy(uas.BasicID[0].UASID, "SERIAL-1");
+    drone_tracker_merge_data(index, &uas);
+    ok &= tracker_check(rec->uas.BasicIDValid[0] && strcmp(rec->uas.BasicID[0].UASID, "SERIAL-1") == 0 &&
+                        rec->uas.LocationValid, "2 serial stored, location kept");
+
+    // 3. CAA registration ID, also in BasicID[0] of the input -> second slot of the record
+    odid_initUasData(&uas);
+    uas.BasicIDValid[0] = 1;
+    uas.BasicID[0].IDType = ODID_IDTYPE_CAA_REGISTRATION_ID;
+    strcpy(uas.BasicID[0].UASID, "CZE-REG-1");
+    drone_tracker_merge_data(index, &uas);
+    ok &= tracker_check(rec->uas.BasicIDValid[1] &&
+                        rec->uas.BasicID[1].IDType == ODID_IDTYPE_CAA_REGISTRATION_ID &&
+                        strcmp(rec->uas.BasicID[1].UASID, "CZE-REG-1") == 0 &&
+                        strcmp(rec->uas.BasicID[0].UASID, "SERIAL-1") == 0, "3 CAA in second slot");
+
+    // 4. Same ID type with a new value -> overwrite, CAA stays
+    odid_initUasData(&uas);
+    uas.BasicIDValid[0] = 1;
+    uas.BasicID[0].IDType = ODID_IDTYPE_SERIAL_NUMBER;
+    strcpy(uas.BasicID[0].UASID, "SERIAL-2");
+    drone_tracker_merge_data(index, &uas);
+    ok &= tracker_check(strcmp(rec->uas.BasicID[0].UASID, "SERIAL-2") == 0 &&
+                        strcmp(rec->uas.BasicID[1].UASID, "CZE-REG-1") == 0, "4 serial overwritten");
+
+    // 5. System message -> stored
+    odid_initUasData(&uas);
+    uas.SystemValid = 1;
+    uas.System.OperatorLatitude = 49.7;
+    drone_tracker_merge_data(index, &uas);
+    ok &= tracker_check(rec->uas.SystemValid && rec->uas.System.OperatorLatitude == 49.7, "5 system stored");
+
+    // 6. Wrong arguments
+    ok &= tracker_check(!drone_tracker_merge_data(index, NULL), "6 NULL uas");
+    ok &= tracker_check(!drone_tracker_merge_data(DRONE_TRACKER_MAX_DRONES, &uas), "6 index too big");
+    ok &= tracker_check(!drone_tracker_merge_data(index + 1, &uas), "6 free record");
+
+    ESP_LOGI(TAG, "Tracker merge data test: %s", ok ? "PASSED" : "FAILED");
+    drone_tracker_init();            // leave an empty table
+}
 static void rid_task(void *arg)
 {
     QueueHandle_t queue = (QueueHandle_t)arg;
@@ -344,6 +410,7 @@ void app_main(void)
     drone_tracker_init();
     test_tracker_update();
     test_tracker_counter();
+    test_tracker_merge_data();
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());

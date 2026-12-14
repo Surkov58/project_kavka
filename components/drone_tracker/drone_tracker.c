@@ -100,6 +100,7 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
 
         }
         memset(&s_drones[idx], 0, sizeof(s_drones[idx]));
+        odid_initUasData(&s_drones[idx].uas);    // library defaults (e.g. unknown altitude)
         s_drones[idx].in_use = true;
         s_drones[idx].first_seen_us = frame->timestamp_us;
         status = DRONE_UPDATE_NEW;
@@ -127,4 +128,59 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
         *out_index = (uint32_t)idx;
     }
     return status;
+}
+
+// Store one Basic ID in dst: same ID type -> overwrite, else use a free slot
+static void merge_basic_id(ODID_UAS_Data *dst, const ODID_BasicID_data *src)
+{
+    // 1. Same ID type already stored -> overwrite it
+    for (int j = 0; j < ODID_BASIC_ID_MAX_MESSAGES; j++) {
+        if (dst->BasicIDValid[j] && dst->BasicID[j].IDType == src->IDType) {
+            dst->BasicID[j] = *src;
+            return;
+        }
+    }
+    // 2. Not found -> first free slot
+    for (int j = 0; j < ODID_BASIC_ID_MAX_MESSAGES; j++) {
+        if (!dst->BasicIDValid[j]) {
+            dst->BasicID[j] = *src;
+            dst->BasicIDValid[j] = 1;
+            return;
+        }
+    }
+    // 3. Both slots hold other ID types -> ignore (the standard allows two Basic IDs)
+}
+
+bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas)
+{
+    if (uas == NULL || index >= DRONE_TRACKER_MAX_DRONES || !s_drones[index].in_use) {
+        return false;
+    }
+    ODID_UAS_Data *dst = &s_drones[index].uas;
+
+    // Basic ID by ID type (the parser puts a single Basic ID message into BasicID[0])
+    for (int i = 0; i < ODID_BASIC_ID_MAX_MESSAGES; i++) {
+        if (uas->BasicIDValid[i] && uas->BasicID[i].IDType != ODID_IDTYPE_NONE) {
+            merge_basic_id(dst, &uas->BasicID[i]);
+        }
+    }
+
+    if (uas->LocationValid) {
+        dst->Location = uas->Location;      // copy the whole struct
+        dst->LocationValid = 1;
+    }
+    if (uas->SelfIDValid) {
+        dst->SelfID = uas->SelfID;
+        dst->SelfIDValid = 1;
+    }
+    if (uas->SystemValid) {
+        dst->System = uas->System;
+        dst->SystemValid = 1;
+    }
+    if (uas->OperatorIDValid) {
+        dst->OperatorID = uas->OperatorID;
+        dst->OperatorIDValid = 1;
+    }
+    // Auth is not merged (message type 0x2 is reserved in EN 4709-002)
+    return true;
 }
