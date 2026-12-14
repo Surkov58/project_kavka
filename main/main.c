@@ -8,7 +8,7 @@
 #include "rid_parser.h"
 #include "freertos/queue.h"
 #include "ble_rx.h"
-
+#include "drone_tracker.h"
 #define RID_QUEUE_LEN     10
 #define RID_TASK_STACK    4096   // bytes (ESP-IDF counts stack in bytes)
 #define RID_TASK_PRIORITY 5
@@ -217,6 +217,10 @@ void app_main(void)
     test_find_rid(queue);  // send a test frame to the queue
     test_find_nan(queue);
     test_find_ble(queue);
+    drone_tracker_init();
+    ESP_LOGI(TAG, "Tracker: %u drones, record size %u B, get(0) %s",
+             (unsigned)drone_tracker_get_count(), (unsigned)sizeof(drone_record_t),
+             drone_tracker_get(0) == NULL ? "NULL" : "not NULL");
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
