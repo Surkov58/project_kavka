@@ -10,9 +10,11 @@
 #include "freertos/queue.h"
 #include "ble_rx.h"
 #include "drone_tracker.h"
+#include "esp_timer.h"
 #define RID_QUEUE_LEN     10
 #define RID_TASK_STACK    4096   // bytes (ESP-IDF counts stack in bytes)
 #define RID_TASK_PRIORITY 5
+#define RID_TASK_WAIT_MS  1000   // max wait for a frame; then old drones are expired
 static const char *TAG = "main";
 
 // Build a fake beacon with one RID element and test the whole path
@@ -526,20 +528,35 @@ static void rid_task(void *arg)
     rid_raw_frame_t frame;
     static ODID_UAS_Data uas;   // big struct, keep it off the stack
 
+       uint32_t index = 0;
+
     while (1) {
-        if (xQueueReceive(queue, &frame, portMAX_DELAY) == pdTRUE) {
-            rid_parse_status_t status = rid_parser_parse(&frame, &uas);
-                        ESP_LOGI(TAG, "RID frame (%s): ch %u, RSSI %d, counter %u, "
-                          "MAC %02X:%02X:%02X:%02X:%02X:%02X, status %s",
-                                          rid_transport_str(frame.transport),
-                     (unsigned)frame.wifi_channel, frame.rssi, (unsigned)frame.msg_counter,
-                     frame.src_mac[0], frame.src_mac[1], frame.src_mac[2],
-                     frame.src_mac[3], frame.src_mac[4], frame.src_mac[5],
-                     rid_parser_status_str(status));
-            if (status == RID_PARSE_OK && uas.BasicIDValid[0]) {
-                ESP_LOGI(TAG, "UAS ID: %s", uas.BasicID[0].UASID);
+        // Wait at most RID_TASK_WAIT_MS, so old drones expire also when nothing is received
+        if (xQueueReceive(queue, &frame, pdMS_TO_TICKS(RID_TASK_WAIT_MS)) == pdTRUE) {
+            drone_update_status_t upd = drone_tracker_update(&frame, &index);
+
+            // Only new data is parsed; a duplicate (same counter) carries the same data
+            if (upd == DRONE_UPDATE_NEW || upd == DRONE_UPDATE_EXISTING) {
+                rid_parse_status_t status = rid_parser_parse(&frame, &uas);
+                if (status == RID_PARSE_OK) {
+                    drone_tracker_merge_data(index, &uas);
+                }
+
+                ESP_LOGI(TAG, "RID frame (%s): ch %u, RSSI %d, counter %u, "
+                         "MAC %02X:%02X:%02X:%02X:%02X:%02X, status %s",
+                         rid_transport_str(frame.transport),
+                         (unsigned)frame.wifi_channel, frame.rssi, (unsigned)frame.msg_counter,
+                         frame.src_mac[0], frame.src_mac[1], frame.src_mac[2],
+                         frame.src_mac[3], frame.src_mac[4], frame.src_mac[5],
+                         rid_parser_status_str(status));
+                if (status == RID_PARSE_OK && uas.BasicIDValid[0]) {
+                    ESP_LOGI(TAG, "UAS ID: %s", uas.BasicID[0].UASID);
+                }
             }
         }
+
+        // Runs after every frame and after every timeout
+        drone_tracker_expire(esp_timer_get_time());
     }
 }
 
@@ -561,7 +578,12 @@ void app_main(void)
         ESP_LOGE(TAG, "Failed to create queue");
         return;
     }
-
+        drone_tracker_init();
+        test_tracker_update();
+        test_tracker_counter();
+        test_tracker_merge_data();
+        test_tracker_merge_records();
+        test_tracker_expire();
         if (xTaskCreate(rid_task, "rid_task", RID_TASK_STACK, queue, RID_TASK_PRIORITY, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Failed to create rid_task");
         return;
@@ -574,12 +596,6 @@ void app_main(void)
     test_find_rid(queue);  // send a test frame to the queue
     test_find_nan(queue);
     test_find_ble(queue);
-    drone_tracker_init();
-    test_tracker_update();
-    test_tracker_counter();
-    test_tracker_merge_data();
-    test_tracker_merge_records();
-    test_tracker_expire();
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
@@ -587,6 +603,9 @@ void app_main(void)
         ESP_LOGI(TAG, "BLE adv reports: %lu", (unsigned long)ble_rx_get_adv_count());
         ESP_LOGI(TAG, "BLE Coded PHY reports: %lu", (unsigned long)ble_rx_get_coded_count());
         ESP_LOGI(TAG, "BLE RID frames dropped: %lu", (unsigned long)ble_rx_get_dropped_count());
+        ESP_LOGI(TAG, "Drones: %lu, table full: %lu",
+                 (unsigned long)drone_tracker_get_count(),
+                 (unsigned long)drone_tracker_get_table_full_count());
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
