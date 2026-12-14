@@ -4,6 +4,13 @@
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
+#include <string.h>
+
+// BLE advertising data (EN 4709-002, table 14)
+#define BLE_AD_TYPE_SERVICE_DATA16  0x16   // service data, 16-bit UUID
+// After the AD type: UUID 0xFFFA (little endian FA FF), app code 0x0D, counter
+#define RID_BLE_HEADER_LEN          4
+static const uint8_t RID_BLE_UUID_AND_APP[3] = { 0xFA, 0xFF, 0x0D };
 
 static const char *TAG = "ble_rx";
 static QueueHandle_t s_queue = NULL;
@@ -102,4 +109,43 @@ uint32_t ble_rx_get_adv_count(void)
 uint32_t ble_rx_get_coded_count(void)
 {
     return s_coded_count;
+}
+
+
+bool ble_rx_find_rid(const uint8_t *data, size_t len,
+                     uint8_t *counter, const uint8_t **msg, size_t *msg_len)
+{
+    if (data == NULL || counter == NULL || msg == NULL || msg_len == NULL) {
+        return false;
+    }
+
+    size_t offset = 0;
+
+    // Go through AD structures: length (1 B, counts type + data), type (1 B), data
+    while (offset + 2 <= len) {
+        uint8_t ad_len = data[offset];
+        if (ad_len == 0) {
+            return false;            // zero length = end of data (padding)
+        }
+
+        if (offset + 1 + ad_len > len) {
+            return false;            // structure would go beyond the data
+        }
+
+        uint8_t ad_type = data[offset + 1];
+        const uint8_t *ad_data = &data[offset + 2];   // after length and type
+        size_t ad_data_len = ad_len - 1;              // without the type byte
+
+        if (ad_type == BLE_AD_TYPE_SERVICE_DATA16 &&
+            ad_data_len > RID_BLE_HEADER_LEN &&
+            memcmp(ad_data, RID_BLE_UUID_AND_APP, sizeof(RID_BLE_UUID_AND_APP)) == 0) {
+            *counter = ad_data[3];
+            *msg = &ad_data[4];
+            *msg_len = ad_data_len - RID_BLE_HEADER_LEN;
+            return true;
+        }
+
+        offset += 1 + ad_len;        // jump to the next AD structure
+    }
+    return false;
 }

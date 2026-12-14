@@ -109,7 +109,60 @@ static void test_find_nan(QueueHandle_t queue)
         ESP_LOGE(TAG, "NAN test frame not sent");
     }
 }
+// Build BLE advertising data with one RID message and test our BLE search
+static void test_find_ble(QueueHandle_t queue)
+{
+    uint8_t adv[40] = {0};
+    size_t pos = 0;
 
+    adv[pos++] = 0x02;           // first AD structure (flags) to test skipping
+    adv[pos++] = 0x01;
+    adv[pos++] = 0x06;
+
+    adv[pos++] = 0x1E;           // RID AD structure: length 30 (table 14)
+    adv[pos++] = 0x16;           // type: service data, 16-bit UUID
+    adv[pos++] = 0xFA;           // UUID 0xFFFA, little endian
+    adv[pos++] = 0xFF;
+    adv[pos++] = 0x0D;           // app code: direct remote ID
+    adv[pos++] = 0x05;           // message counter
+    adv[pos++] = 0x02;           // Basic ID message
+    adv[pos++] = 0x12;           // ID type 1 (serial number), UA type 2
+    memcpy(&adv[pos], "TEST-BLE-01", 11);
+    pos += 20 + 3;               // 20 B UAS ID + 3 reserved bytes (already 0)
+
+    uint8_t counter;
+    const uint8_t *msg;
+    size_t msg_len;
+    if (!ble_rx_find_rid(adv, pos, &counter, &msg, &msg_len)) {
+        ESP_LOGE(TAG, "BLE RID not found");
+        return;
+    }
+    ESP_LOGI(TAG, "BLE RID found: counter %u, message length %u",
+             (unsigned)counter, (unsigned)msg_len);
+
+    rid_raw_frame_t raw = {0};
+    memcpy(raw.data, msg, msg_len);
+    raw.len = msg_len;
+    raw.msg_counter = counter;
+    const uint8_t test_mac[6] = { 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 };
+    memcpy(raw.src_mac, test_mac, sizeof(test_mac));
+    raw.transport = RID_TRANSPORT_BLE4_LEGACY;
+    if (xQueueSend(queue, &raw, 0) != pdTRUE) {
+        ESP_LOGE(TAG, "BLE test frame not sent");
+    }
+}
+
+// Short name of the transport for the log
+static const char *rid_transport_str(rid_transport_t transport)
+{
+    switch (transport) {
+    case RID_TRANSPORT_BLE4_LEGACY: return "BLE 4";
+    case RID_TRANSPORT_BLE5:        return "BLE 5";
+    case RID_TRANSPORT_WIFI_BEACON: return "beacon";
+    case RID_TRANSPORT_WIFI_NAN:    return "NAN";
+    default:                        return "unknown";
+    }
+}
 static void rid_task(void *arg)
 {
     QueueHandle_t queue = (QueueHandle_t)arg;
@@ -121,7 +174,7 @@ static void rid_task(void *arg)
             rid_parse_status_t status = rid_parser_parse(&frame, &uas);
                         ESP_LOGI(TAG, "RID frame (%s): ch %u, RSSI %d, counter %u, "
                           "MAC %02X:%02X:%02X:%02X:%02X:%02X, status %s",
-                     frame.transport == RID_TRANSPORT_WIFI_NAN ? "NAN" : "beacon",
+                                          rid_transport_str(frame.transport),
                      (unsigned)frame.wifi_channel, frame.rssi, (unsigned)frame.msg_counter,
                      frame.src_mac[0], frame.src_mac[1], frame.src_mac[2],
                      frame.src_mac[3], frame.src_mac[4], frame.src_mac[5],
@@ -163,7 +216,7 @@ void app_main(void)
  // wifi_rx_start_channel_hop();
     test_find_rid(queue);  // send a test frame to the queue
     test_find_nan(queue);
-
+    test_find_ble(queue);
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());

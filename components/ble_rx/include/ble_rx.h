@@ -2,7 +2,8 @@
 #define BLE_RX_H
 
 #include <stdint.h>
-
+#include <stdbool.h>
+#include <stddef.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -13,5 +14,11 @@ void ble_rx_start(QueueHandle_t queue);
 uint32_t ble_rx_get_adv_count(void);
 // Number of reports received on Coded PHY (BLE 5 Long Range)
 uint32_t ble_rx_get_coded_count(void);
+
+// Find the RID message in BLE advertising data (AD structures).
+// Returns true if found: *counter = message counter,
+// *msg = start of the message (or message pack), *msg_len = its length.
+bool ble_rx_find_rid(const uint8_t *data, size_t len,
+                     uint8_t *counter, const uint8_t **msg, size_t *msg_len);
 
 #endif // BLE_RX_H
