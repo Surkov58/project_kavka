@@ -65,6 +65,7 @@ uint32_t drone_tracker_get_table_full_count(void);
 drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_t *out_index);
 // Copy the valid parts of uas into the record at index.
 // Basic ID is stored by ID type; Auth is not used.
+// If uas has a Basic ID, other records with the same UAS ID are merged into this one.
 // Returns false if uas is NULL or index is not a used record.
 bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas);
 #endif

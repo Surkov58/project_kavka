@@ -353,6 +353,105 @@ static void test_tracker_merge_data(void)
     ESP_LOGI(TAG, "Tracker merge data test: %s", ok ? "PASSED" : "FAILED");
     drone_tracker_init();            // leave an empty table
 }
+
+// Data with one Basic ID in BasicID[0], as the parser gives it
+static void make_basic_id(ODID_UAS_Data *uas, ODID_idtype_t type, const char *id)
+{
+    odid_initUasData(uas);
+    uas->BasicIDValid[0] = 1;
+    uas->BasicID[0].IDType = type;
+    strncpy(uas->BasicID[0].UASID, id, ODID_ID_SIZE);
+}
+
+// Test of merging two records of the same drone (step 4b)
+static void test_tracker_merge_records(void)
+{
+    static rid_raw_frame_t frame;    // static: keep it off the stack
+    static ODID_UAS_Data uas;
+    uint32_t wifi = 0, ble = 0, idx = 0;
+    bool ok = true;
+
+    drone_tracker_init();
+
+    // 1. Wi-Fi beacon from MAC ...:01 with serial SN-1 and an older location
+    make_tracker_frame(&frame, 0x01, RID_TRANSPORT_WIFI_BEACON, 1000);
+    drone_tracker_update(&frame, &wifi);
+    make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, "SN-1");
+    uas.LocationValid = 1;
+    uas.Location.Latitude = 50.0;
+    drone_tracker_merge_data(wifi, &uas);
+
+    // 2. BLE 4 from MAC ...:02 with a newer location, no Basic ID yet -> second record
+    make_tracker_frame(&frame, 0x02, RID_TRANSPORT_BLE4_LEGACY, 2000);
+    drone_tracker_update(&frame, &ble);
+    odid_initUasData(&uas);
+    uas.LocationValid = 1;
+    uas.Location.Latitude = 49.0;
+    drone_tracker_merge_data(ble, &uas);
+    ok &= tracker_check(drone_tracker_get_count() == 2, "2 two records");
+
+    // 3. BLE 4 Basic ID with the same serial -> Wi-Fi record merged into the BLE record
+    frame.timestamp_us = 3000;
+    drone_tracker_update(&frame, &ble);
+    make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, "SN-1");
+    drone_tracker_merge_data(ble, &uas);
+    const drone_record_t *rec = drone_tracker_get(ble);
+    ok &= tracker_check(drone_tracker_get_count() == 1, "3 one record");
+    ok &= tracker_check(rec != NULL && rec->transport_mask ==
+                        ((1 << RID_TRANSPORT_WIFI_BEACON) | (1 << RID_TRANSPORT_BLE4_LEGACY)),
+                        "3 both transports");
+    ok &= tracker_check(rec != NULL && rec->uas.Location.Latitude == 49.0, "3 newer location kept");
+    ok &= tracker_check(rec != NULL && rec->first_seen_us == 1000 && rec->last_seen_us == 3000 &&
+                        rec->frame_count == 3, "3 times and frame count");
+
+    // 4. Next beacon from MAC ...:01 finds the merged record
+    make_tracker_frame(&frame, 0x01, RID_TRANSPORT_WIFI_BEACON, 4000);
+    drone_tracker_update(&frame, &idx);
+    ok &= tracker_check(idx == ble && drone_tracker_get_count() == 1, "4 beacon finds merged record");
+
+    // 5. Empty serial numbers (all zeros) must never be merged
+    make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, "");
+    make_tracker_frame(&frame, 0x03, RID_TRANSPORT_WIFI_BEACON, 5000);
+    drone_tracker_update(&frame, &idx);
+    drone_tracker_merge_data(idx, &uas);
+    make_tracker_frame(&frame, 0x04, RID_TRANSPORT_BLE5, 5000);
+    drone_tracker_update(&frame, &idx);
+    drone_tracker_merge_data(idx, &uas);
+    ok &= tracker_check(drone_tracker_get_count() == 3, "5 empty IDs not merged");
+
+    // 6. CAA ID in slot 1 of one record and in slot 0 of the other -> merged
+    make_tracker_frame(&frame, 0x05, RID_TRANSPORT_WIFI_NAN, 6000);
+    drone_tracker_update(&frame, &idx);
+    make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, "SN-6");
+    drone_tracker_merge_data(idx, &uas);          // serial -> slot 0
+    make_basic_id(&uas, ODID_IDTYPE_CAA_REGISTRATION_ID, "REG-6");
+    drone_tracker_merge_data(idx, &uas);          // CAA -> slot 1
+    make_tracker_frame(&frame, 0x06, RID_TRANSPORT_BLE5, 7000);
+    drone_tracker_update(&frame, &idx);
+    drone_tracker_merge_data(idx, &uas);          // only CAA -> slot 0 of this record
+    ok &= tracker_check(drone_tracker_get_count() == 4, "6 CAA in other slot merged");
+        rec = drone_tracker_get(idx);
+    ok &= tracker_check(rec != NULL && rec->uas.BasicIDValid[0] && rec->uas.BasicIDValid[1] &&
+                        rec->uas.BasicID[1].IDType == ODID_IDTYPE_SERIAL_NUMBER &&
+                        strcmp(rec->uas.BasicID[1].UASID, "SN-6") == 0, "6 serial moved to slot 1");
+
+    // 7. BLE address changed (same transport, new MAC) -> the newer MAC stays
+    make_tracker_frame(&frame, 0x07, RID_TRANSPORT_BLE4_LEGACY, 8000);
+    drone_tracker_update(&frame, &idx);
+    make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, "SN-7");
+    drone_tracker_merge_data(idx, &uas);          // old address ...:07 with SN-7
+    make_tracker_frame(&frame, 0x08, RID_TRANSPORT_BLE4_LEGACY, 9000);
+    drone_tracker_update(&frame, &ble);
+    drone_tracker_merge_data(ble, &uas);          // new address ...:08, same SN-7 -> merged
+    rec = drone_tracker_get(ble);
+    ok &= tracker_check(drone_tracker_get_count() == 5, "7 one record after address change");
+    ok &= tracker_check(rec != NULL && rec->mac[RID_TRANSPORT_BLE4_LEGACY][5] == 0x08, "7 newer MAC kept");
+    make_tracker_frame(&frame, 0x08, RID_TRANSPORT_BLE4_LEGACY, 10000);
+    drone_tracker_update(&frame, &idx);
+    ok &= tracker_check(idx == ble, "7 next frame finds the record");
+    ESP_LOGI(TAG, "Tracker merge records test: %s", ok ? "PASSED" : "FAILED");
+    drone_tracker_init();            // leave an empty table
+}
 static void rid_task(void *arg)
 {
     QueueHandle_t queue = (QueueHandle_t)arg;
@@ -411,6 +510,7 @@ void app_main(void)
     test_tracker_update();
     test_tracker_counter();
     test_tracker_merge_data();
+    test_tracker_merge_records();
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());

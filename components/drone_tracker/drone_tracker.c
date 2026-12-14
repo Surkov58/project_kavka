@@ -151,17 +151,121 @@ static void merge_basic_id(ODID_UAS_Data *dst, const ODID_BasicID_data *src)
     // 3. Both slots hold other ID types -> ignore (the standard allows two Basic IDs)
 }
 
+// True if dst already has a valid Basic ID of this ID type
+static bool has_id_type(const ODID_UAS_Data *dst, ODID_idtype_t type)
+{
+    for(int j = 0; j < ODID_BASIC_ID_MAX_MESSAGES; j++) {
+        if (dst->BasicIDValid[j] && dst->BasicID[j].IDType == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True if the Basic ID can identify a drone: it has a type and is not all zeros
+static bool uas_id_usable(const ODID_BasicID_data *id)
+{
+    if (id->IDType == ODID_IDTYPE_NONE) {
+        return false;
+    }
+    for (int i = 0; i < ODID_ID_SIZE; i++) {
+        if (id->UASID[i] != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True if a and b share a usable Basic ID: same ID type and same 20 bytes.
+// Every valid slot of a is compared with every valid slot of b.
+static bool same_uas_id(const ODID_UAS_Data *a, const ODID_UAS_Data *b)
+{
+    for (int i = 0; i < ODID_BASIC_ID_MAX_MESSAGES; i++) {
+        if (!a->BasicIDValid[i] || !uas_id_usable(&a->BasicID[i])) {
+            continue;
+        }
+        for (int j = 0; j < ODID_BASIC_ID_MAX_MESSAGES; j++) {
+            if (!b->BasicIDValid[j] || !uas_id_usable(&b->BasicID[j])) {
+                continue;
+            }
+            if (a->BasicID[i].IDType == b->BasicID[j].IDType &&
+                memcmp(a->BasicID[i].UASID, b->BasicID[j].UASID, ODID_ID_SIZE) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Move the data of other into curr. Only what curr does not have yet is taken,
+// so newer data in curr is never replaced by older data.
+static void merge_record_into(drone_record_t *curr, const drone_record_t *other)
+{
+    // 1. Transports and MACs: only transports that curr does not have
+    for (int t = 0; t < DRONE_TRACKER_TRANSPORT_COUNT; t++) {
+        uint8_t bit = (uint8_t)(1 << t);
+        if ((other->transport_mask & bit) != 0 && (curr->transport_mask & bit) == 0) {
+            memcpy(curr->mac[t], other->mac[t], DRONE_TRACKER_MAC_LEN);
+            curr->transport_mask |= bit;
+        }
+    }
+
+    // 2. Counter slots: only slots that curr does not have
+    for(int slot = 0; slot < DRONE_SLOT_COUNT; slot++) {
+        uint16_t bit = (uint16_t)(1 << slot);
+        if ((other->counter_mask & bit) != 0 && (curr->counter_mask & bit) == 0) {
+            curr->last_counter[slot] = other->last_counter[slot];
+            curr->counter_mask |= bit;
+        }
+    }
+
+    // 3. Times, RSSI and frame count
+    if (other->first_seen_us < curr->first_seen_us) {
+        curr->first_seen_us = other->first_seen_us;    // keep the older first time
+    }
+        if (other->last_seen_us > curr->last_seen_us) {
+        curr->last_seen_us = other->last_seen_us;      // keep the newer last time
+        curr->last_rssi    = other->last_rssi;         // RSSI belongs to that time
+    }         // keep the newer last time
+    curr->frame_count += other->frame_count;
+
+    // 4. Message data: only sections that are not valid in curr
+    if (other->uas.LocationValid && !curr->uas.LocationValid) {
+        curr->uas.Location = other->uas.Location;
+        curr->uas.LocationValid = 1;
+    }
+    if (other->uas.SelfIDValid && !curr->uas.SelfIDValid) {
+        curr->uas.SelfID = other->uas.SelfID;
+        curr->uas.SelfIDValid = 1;
+    }
+    if (other->uas.SystemValid && !curr->uas.SystemValid) {
+        curr->uas.System = other->uas.System;
+        curr->uas.SystemValid = 1;
+    }
+    if (other->uas.OperatorIDValid && !curr->uas.OperatorIDValid) {
+        curr->uas.OperatorID = other->uas.OperatorID;
+        curr->uas.OperatorIDValid = 1;
+    }
+
+    // 5. Basic IDs: only ID types that curr does not have
+    for (int i = 0; i < ODID_BASIC_ID_MAX_MESSAGES; i++) {
+        if (other->uas.BasicIDValid[i] && !has_id_type(&curr->uas, other->uas.BasicID[i].IDType)) {
+            merge_basic_id(&curr->uas, &other->uas.BasicID[i]);
+        }
+    }
+}
 bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas)
 {
     if (uas == NULL || index >= DRONE_TRACKER_MAX_DRONES || !s_drones[index].in_use) {
         return false;
     }
     ODID_UAS_Data *dst = &s_drones[index].uas;
-
+    bool got_basic_id = false;
     // Basic ID by ID type (the parser puts a single Basic ID message into BasicID[0])
     for (int i = 0; i < ODID_BASIC_ID_MAX_MESSAGES; i++) {
         if (uas->BasicIDValid[i] && uas->BasicID[i].IDType != ODID_IDTYPE_NONE) {
             merge_basic_id(dst, &uas->BasicID[i]);
+            got_basic_id = true;
         }
     }
 
@@ -180,6 +284,18 @@ bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas)
     if (uas->OperatorIDValid) {
         dst->OperatorID = uas->OperatorID;
         dst->OperatorIDValid = 1;
+    }
+    // Same drone seen as another record (e.g. Wi-Fi and BLE) -> merge it into this one
+        if (got_basic_id) {
+        for(int i = 0; i < DRONE_TRACKER_MAX_DRONES; i++) {
+            if (i == index || !s_drones[i].in_use) {
+                continue;
+            }
+            if (same_uas_id(&s_drones[i].uas, dst)) {
+                merge_record_into(&s_drones[index], &s_drones[i]);
+                s_drones[i].in_use = false;    // free the other record
+            }
+        }
     }
     // Auth is not merged (message type 0x2 is reserved in EN 4709-002)
     return true;
