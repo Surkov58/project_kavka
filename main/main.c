@@ -7,6 +7,7 @@
 #include <string.h>
 #include "rid_parser.h"
 #include "freertos/queue.h"
+#include "ble_rx.h"
 
 #define RID_QUEUE_LEN     10
 #define RID_TASK_STACK    4096   // bytes (ESP-IDF counts stack in bytes)
@@ -156,8 +157,10 @@ void app_main(void)
         return;
     }
 
-    wifi_rx_start(6, queue);  // listen on channel 6
-    wifi_rx_start_channel_hop();
+    ble_rx_start(queue);
+
+  //wifi_rx_start(6, queue);  // listen on channel 6
+ // wifi_rx_start_channel_hop();
     test_find_rid(queue);  // send a test frame to the queue
     test_find_nan(queue);
 
@@ -165,6 +168,7 @@ void app_main(void)
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
         ESP_LOGI(TAG, "RID frames dropped: %lu", (unsigned long)wifi_rx_get_dropped_count());
+         ESP_LOGI(TAG, "BLE adv reports: %lu", (unsigned long)ble_rx_get_adv_count());
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
