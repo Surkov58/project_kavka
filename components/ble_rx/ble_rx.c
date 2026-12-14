@@ -10,6 +10,8 @@ static QueueHandle_t s_queue = NULL;
 
 // Number of received advertising reports (written by the event handler)
 static volatile uint32_t s_adv_count = 0;
+// Number of reports received on Coded PHY (BLE 5 Long Range)
+static volatile uint32_t s_coded_count = 0;
 
 // Called by NimBLE for scan results and other GAP events. Must be short.
 static int ble_rx_gap_event(struct ble_gap_event *event, void *arg)
@@ -18,8 +20,11 @@ static int ble_rx_gap_event(struct ble_gap_event *event, void *arg)
         return 0;
     }
 
-    if (event->type == BLE_GAP_EVENT_DISC) {
+    if (event->type == BLE_GAP_EVENT_EXT_DISC) {
         s_adv_count++;
+        if (event->ext_disc.prim_phy == BLE_HCI_LE_PHY_CODED) {
+            s_coded_count++;
+        }
     }
 
     return 0;
@@ -34,12 +39,14 @@ static void ble_rx_scan_start(void)
         return;
     }
 
-    struct ble_gap_disc_params params = {0};
-    params.passive = 1;
-    params.filter_duplicates = 0;
+    // Same settings for 1M PHY (BLE 4, BLE 5) and Coded PHY (BLE 5 Long Range)
+    struct ble_gap_ext_disc_params params = {0};
+    params.passive = 1;              // only listen, never send scan requests
     // itvl = 0 and window = 0 mean "use stack defaults"
 
-    int rc = ble_gap_disc(own_addr_type, BLE_HS_FOREVER, &params, ble_rx_gap_event, NULL);
+    // duration 0 = forever, no period, no duplicate filter, no filter policy, not limited
+    int rc = ble_gap_ext_disc(own_addr_type, 0, 0, 0, 0, 0,
+                              &params, &params, ble_rx_gap_event, NULL);
     if (rc != 0) {
         ESP_LOGE(TAG, "Scan start failed: %d", rc);
         return;
@@ -90,4 +97,9 @@ void ble_rx_start(QueueHandle_t queue)
 uint32_t ble_rx_get_adv_count(void)
 {
     return s_adv_count;
+}
+
+uint32_t ble_rx_get_coded_count(void)
+{
+    return s_coded_count;
 }
