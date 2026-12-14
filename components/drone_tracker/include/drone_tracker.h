@@ -42,6 +42,7 @@ typedef struct {
 typedef enum {
     DRONE_UPDATE_NEW = 0,        // a new record was created
     DRONE_UPDATE_EXISTING,       // the frame was added to an existing record
+    DRONE_UPDATE_DUPLICATE,      // same counter as last time: same data, do not decode again
     DRONE_UPDATE_TABLE_FULL,     // no free record, the frame was not stored
     DRONE_UPDATE_INVALID_ARG     // NULL frame or unknown transport
 } drone_update_status_t;
@@ -58,7 +59,9 @@ const drone_record_t *drone_tracker_get(uint32_t index);
 // How many new drones were not stored because the table was full
 uint32_t drone_tracker_get_table_full_count(void);
 // Find the record for the frame's MAC (any transport) or create a new one.
-// Updates last_seen, RSSI and frame count. out_index (may be NULL) gets the table position.
+// Always updates last_seen, RSSI and frame count. Returns DRONE_UPDATE_DUPLICATE
+// if the counter for this transport (and BLE 4 message type) did not change.
+// out_index (may be NULL) gets the table position.
 drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_t *out_index);
 
 #endif

@@ -64,6 +64,26 @@ static int find_free(void)
     return -1;
 }
 
+// Counter slot for the frame, or -1 if it has none
+static int counter_slot(const rid_raw_frame_t *frame)
+{
+    switch (frame->transport) {
+    case RID_TRANSPORT_WIFI_BEACON: return DRONE_SLOT_WIFI_BEACON;
+    case RID_TRANSPORT_WIFI_NAN:    return DRONE_SLOT_WIFI_NAN;
+    case RID_TRANSPORT_BLE5:        return DRONE_SLOT_BLE5;
+        case RID_TRANSPORT_BLE4_LEGACY: {
+        if (frame->len == 0) {
+            return -1;                      // no message type, no counter slot
+        }
+        int type = frame->data[0] >> 4;     // message type = upper 4 bits
+        if (type >= DRONE_TRACKER_BLE4_MSG_TYPES) {
+            return -1;                      // no slot for this type (e.g. message pack)
+        }
+        return DRONE_SLOT_BLE4_FIRST + type;
+    }
+    default:                        return -1;
+}
+}
 drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_t *out_index)
 {
     if (frame == NULL || frame->transport >= DRONE_TRACKER_TRANSPORT_COUNT) {
@@ -91,6 +111,17 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
     rec->last_seen_us = frame->timestamp_us;
     rec->last_rssi    = frame->rssi;
     rec->frame_count++;
+    
+    int slot = counter_slot(frame);
+    if (slot >= 0) {
+        uint16_t bit = (uint16_t)(1 << slot);
+        if ((rec->counter_mask & bit) != 0 && rec->last_counter[slot] == frame->msg_counter) {
+            status = DRONE_UPDATE_DUPLICATE;     // same data as last time
+        } else {
+            rec->last_counter[slot] = frame->msg_counter;
+            rec->counter_mask |= bit;            // the counter in this slot is now valid
+        }
+    }
 
     if (out_index != NULL) {
         *out_index = (uint32_t)idx;

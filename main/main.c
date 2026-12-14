@@ -233,6 +233,60 @@ static void test_tracker_update(void)
     ESP_LOGI(TAG, "Tracker update test: %s", ok ? "PASSED" : "FAILED");
     drone_tracker_init();            // leave an empty table
 }
+
+// Test of the counter check in drone_tracker_update (step 3)
+static void test_tracker_counter(void)
+{
+    static rid_raw_frame_t frame;    // static: keep about 280 B off the stack
+    uint32_t index = 0;
+    bool ok = true;
+
+    drone_tracker_init();
+
+    // 1. First beacon with counter 0 -> new record (0 is a valid counter)
+    make_tracker_frame(&frame, 0x01, RID_TRANSPORT_WIFI_BEACON, 1000);
+    frame.msg_counter = 0;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_NEW, "1 first counter 0");
+
+    // 2. Same counter again -> duplicate, but last_seen and frame_count still change
+    frame.timestamp_us = 2000;
+    ok &= tracker_check(drone_tracker_update(&frame, &index) == DRONE_UPDATE_DUPLICATE, "2 same counter");
+    const drone_record_t *rec = drone_tracker_get(index);
+    ok &= tracker_check(rec != NULL && rec->frame_count == 2 && rec->last_seen_us == 2000, "2 record updated");
+
+    // 3. Next counter -> new data
+    frame.msg_counter = 1;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_EXISTING, "3 counter 1");
+
+    // 4. 0xFF -> 0 is new data, not "older" data
+    frame.msg_counter = 0xFF;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_EXISTING, "4 counter 0xFF");
+    frame.msg_counter = 0x00;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_EXISTING, "4 wrap to 0");
+
+    // 5. NAN from the same MAC has its own slot -> not a duplicate of the beacon
+    frame.transport = RID_TRANSPORT_WIFI_NAN;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_EXISTING, "5 NAN own slot");
+
+    // 6. BLE 4: each message type has its own counter
+    make_tracker_frame(&frame, 0x02, RID_TRANSPORT_BLE4_LEGACY, 3000);
+    frame.len = ODID_MESSAGE_SIZE;
+    frame.msg_counter = 5;
+    frame.data[0] = (ODID_MESSAGETYPE_LOCATION << 4) | 0x02;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_NEW, "6 BLE 4 Location");
+    frame.data[0] = (ODID_MESSAGETYPE_BASIC_ID << 4) | 0x02;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_EXISTING, "6 BLE 4 Basic ID");
+    frame.data[0] = (ODID_MESSAGETYPE_LOCATION << 4) | 0x02;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_DUPLICATE, "6 Location again");
+
+    // 7. BLE 4 with a type that has no slot (message pack) -> never a duplicate
+    frame.data[0] = (ODID_MESSAGETYPE_PACKED << 4) | 0x02;
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_EXISTING, "7 no slot first");
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_EXISTING, "7 no slot again");
+
+    ESP_LOGI(TAG, "Tracker counter test: %s", ok ? "PASSED" : "FAILED");
+    drone_tracker_init();            // leave an empty table
+}
 static void rid_task(void *arg)
 {
     QueueHandle_t queue = (QueueHandle_t)arg;
@@ -289,6 +343,7 @@ void app_main(void)
     test_find_ble(queue);
     drone_tracker_init();
     test_tracker_update();
+    test_tracker_counter();
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
