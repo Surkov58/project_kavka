@@ -1,0 +1,7 @@
+# Board has 16 MB flash; larger app partition for Wi-Fi + BLE
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# Bluetooth with NimBLE host (BLE only)
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
