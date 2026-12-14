@@ -13,6 +13,7 @@
 #define RID_TASK_STACK    4096   // bytes (ESP-IDF counts stack in bytes)
 #define RID_TASK_PRIORITY 5
 #define RID_TASK_WAIT_MS  1000   // max wait for a frame; then old drones are expired
+#define CAPTURE_LOG_PERIOD_S 10     // print capture statistics every 10 s
 static const char *TAG = "main";
 
 
@@ -25,6 +26,47 @@ static const char *rid_transport_str(rid_transport_t transport)
     case RID_TRANSPORT_WIFI_BEACON: return "beacon";
     case RID_TRANSPORT_WIFI_NAN:    return "NAN";
     default:                        return "unknown";
+    }
+}
+
+// Capture statistics for one transport (measurements for chapter 7)
+typedef struct {
+    bool     has_prev;        // a counter value was received before
+    uint8_t  prev_counter;    // last received counter value
+    uint32_t updates;         // received new data (new counter values)
+    uint32_t lost;            // counter values that were skipped
+} capture_stats_t;
+
+// One entry per transport (index = rid_transport_t)
+static capture_stats_t s_capture[DRONE_TRACKER_TRANSPORT_COUNT];
+
+// Count one new data update and the counter values lost since the last one
+static void capture_count(rid_transport_t transport, uint8_t counter)
+{
+    capture_stats_t *st = &s_capture[transport];
+        if (st->has_prev) {
+        uint8_t delta = (uint8_t)(counter - st->prev_counter);
+        if (delta > 1) {
+            st->lost += delta - 1;    // counter values between the two were not received
+        }
+    }
+    st->updates++;
+    st->prev_counter = counter;
+    st->has_prev = true;
+}
+
+// Print the capture statistics (Wi-Fi beacon, NAN, BLE 5)
+static void capture_log(void)
+{
+    const rid_transport_t list[] = { RID_TRANSPORT_WIFI_BEACON, RID_TRANSPORT_WIFI_NAN,
+                                     RID_TRANSPORT_BLE5 };
+    for (size_t i = 0; i < sizeof(list) / sizeof(list[0]); i++) {
+        const capture_stats_t *st = &s_capture[list[i]];
+        uint32_t total = st->updates + st->lost;
+        uint32_t percent = (total > 0) ? (st->updates * 100) / total : 0;
+        ESP_LOGI(TAG, "Capture %s: %lu updates, %lu lost (%lu %%)",
+                 rid_transport_str(list[i]), (unsigned long)st->updates,
+                 (unsigned long)st->lost, (unsigned long)percent);
     }
 }
 
@@ -46,6 +88,11 @@ static void rid_task(void *arg)
                 rid_parse_status_t status = rid_parser_parse(&frame, &uas);
                 if (status == RID_PARSE_OK) {
                     drone_tracker_merge_data(index, &uas);
+                }
+                
+                // Capture statistics (BLE 4 has one counter per message type, so it is left out)
+                if (frame.transport != RID_TRANSPORT_BLE4_LEGACY) {
+                    capture_count(frame.transport, frame.msg_counter);
                 }
 
                 ESP_LOGI(TAG, "RID frame (%s): ch %u, RSSI %d, counter %u, "
@@ -92,8 +139,9 @@ void app_main(void)
 
     ble_rx_start(queue);
 
-  //wifi_rx_start(6, queue);  // listen on channel 6
- // wifi_rx_start_channel_hop();
+    wifi_rx_start(6, queue);    // listen on channel 6
+    wifi_rx_start_channel_hop();
+    uint32_t loop_count = 0;       // seconds since start (one loop = 1 s)
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
@@ -104,6 +152,9 @@ void app_main(void)
         ESP_LOGI(TAG, "Drones: %lu, table full: %lu",
                  (unsigned long)drone_tracker_get_count(),
                  (unsigned long)drone_tracker_get_table_full_count());
+        if (++loop_count % CAPTURE_LOG_PERIOD_S == 0) {
+            capture_log();
+        }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }

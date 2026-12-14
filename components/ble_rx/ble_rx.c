@@ -12,7 +12,12 @@
 // After the AD type: UUID 0xFFFA (little endian FA FF), app code 0x0D, counter
 #define RID_BLE_HEADER_LEN          4
 static const uint8_t RID_BLE_UUID_AND_APP[3] = { 0xFA, 0xFF, 0x0D };
-#define BLE_MAC_LEN                 6
+#define BLE_MAC_LEN 6
+// Scan timing in units of 0.625 ms. The window is shorter than the interval,
+// so Wi-Fi also gets radio time (RF coexistence: Wi-Fi sniffer + BLE scan = C1).
+#define BLE_SCAN_ITVL               160    // 100 ms (unit 0.625 ms)
+#define BLE_SCAN_1M_WINDOW          16     // 10 ms
+#define BLE_SCAN_CODED_WINDOW       64   // 40 ms               
 static const char *TAG = "ble_rx";
 static QueueHandle_t s_queue = NULL;
 
@@ -91,13 +96,20 @@ static void ble_rx_scan_start(void)
     }
 
     // Same settings for 1M PHY (BLE 4, BLE 5) and Coded PHY (BLE 5 Long Range)
-    struct ble_gap_ext_disc_params params = {0};
-    params.passive = 1;              // only listen, never send scan requests
-    // itvl = 0 and window = 0 mean "use stack defaults"
+       // 1M PHY (BLE 4 legacy): short window, packets are short and frequent
+    struct ble_gap_ext_disc_params uncoded_params = {0};
+    uncoded_params.passive = 1;                  // only listen, never send scan requests
+    uncoded_params.itvl    = BLE_SCAN_ITVL;      // time between scan windows
+    uncoded_params.window  = BLE_SCAN_1M_WINDOW; // listening time in each interval
 
+    // Coded PHY (BLE 5 long range): long window, packets are long
+    struct ble_gap_ext_disc_params coded_params = {0};
+    coded_params.passive = 1;
+    coded_params.itvl    = BLE_SCAN_ITVL;
+    coded_params.window  = BLE_SCAN_CODED_WINDOW;
     // duration 0 = forever, no period, no duplicate filter, no filter policy, not limited
     int rc = ble_gap_ext_disc(own_addr_type, 0, 0, 0, 0, 0,
-                              &params, &params, ble_rx_gap_event, NULL);
+                              &uncoded_params, &coded_params, ble_rx_gap_event, NULL);
     if (rc != 0) {
         ESP_LOGE(TAG, "Scan start failed: %d", rc);
         return;
