@@ -1,0 +1,2 @@
+# Board has 16 MB flash
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
