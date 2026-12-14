@@ -5,6 +5,7 @@
 #include "nvs_flash.h"
 #include "wifi_rx.h"
 #include <string.h>
+#include <stdio.h>
 #include "rid_parser.h"
 #include "freertos/queue.h"
 #include "ble_rx.h"
@@ -223,9 +224,9 @@ static void test_tracker_update(void)
         drone_tracker_update(&frame, NULL);
     }
     make_tracker_frame(&frame, 0xFF, RID_TRANSPORT_WIFI_BEACON, 5000);
-    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_TABLE_FULL, "5 table full");
+        ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_NEW, "5 oldest anonymous replaced");
     ok &= tracker_check(drone_tracker_get_count() == DRONE_TRACKER_MAX_DRONES, "5 count 32");
-    ok &= tracker_check(drone_tracker_get_table_full_count() == 1, "5 full count 1");
+    ok &= tracker_check(drone_tracker_get_table_full_count() == 0, "5 not counted as full");
 
     // 6. NULL frame
     ok &= tracker_check(drone_tracker_update(NULL, NULL) == DRONE_UPDATE_INVALID_ARG, "6 NULL frame");
@@ -452,6 +453,73 @@ static void test_tracker_merge_records(void)
     ESP_LOGI(TAG, "Tracker merge records test: %s", ok ? "PASSED" : "FAILED");
     drone_tracker_init();            // leave an empty table
 }
+
+// Test of expiry and the full table rules (step 5)
+static void test_tracker_expire(void)
+{
+    static rid_raw_frame_t frame;    // static: keep it off the stack
+    static ODID_UAS_Data uas;
+    char id[ODID_ID_SIZE + 1];
+    uint32_t idx = 0;
+    bool ok = true;
+    const int64_t S = 1000000;       // one second in microseconds
+
+    drone_tracker_init();
+
+    // 1. A: anonymous, seen at 1 s. B: serial SN-B, seen at 30 s
+    make_tracker_frame(&frame, 0x0A, RID_TRANSPORT_WIFI_BEACON, 1 * S);
+    drone_tracker_update(&frame, &idx);
+    make_tracker_frame(&frame, 0x0B, RID_TRANSPORT_BLE5, 30 * S);
+    drone_tracker_update(&frame, &idx);
+    make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, "SN-B");
+    drone_tracker_merge_data(idx, &uas);
+    ok &= tracker_check(drone_tracker_has_uas_id(drone_tracker_get(idx)), "1 B has UAS ID");
+    ok &= tracker_check(!drone_tracker_has_uas_id(NULL), "1 NULL has no UAS ID");
+
+    // 2. At 60 s A is 59 s old -> nothing expires (default timeout 60 s)
+    ok &= tracker_check(drone_tracker_expire(60 * S) == 0 && drone_tracker_get_count() == 2, "2 nothing expired");
+
+    // 3. At 61 s A is 60 s old -> expires, B (31 s) stays
+    ok &= tracker_check(drone_tracker_expire(61 * S) == 1 && drone_tracker_get_count() == 1, "3 A expired");
+
+    // 4. Time before last_seen (wrong order) -> nothing is removed
+    ok &= tracker_check(drone_tracker_expire(0) == 0 && drone_tracker_get_count() == 1, "4 older time");
+
+    // 5. Timeout 10 s -> at 41 s B is 11 s old and expires
+    drone_tracker_set_timeout(10 * S);
+    ok &= tracker_check(drone_tracker_expire(41 * S) == 1 && drone_tracker_get_count() == 0, "5 short timeout");
+    drone_tracker_set_timeout(DRONE_TRACKER_DEFAULT_TIMEOUT_US);
+
+    // 6. Full table: 1 anonymous + 31 drones with UAS ID -> new drone replaces the anonymous one
+    make_tracker_frame(&frame, 0x00, RID_TRANSPORT_WIFI_BEACON, 100 * S);
+    drone_tracker_update(&frame, NULL);
+    for (uint32_t i = 1; i < DRONE_TRACKER_MAX_DRONES; i++) {
+        make_tracker_frame(&frame, (uint8_t)i, RID_TRANSPORT_WIFI_BEACON, 101 * S);
+        drone_tracker_update(&frame, &idx);
+        snprintf(id, sizeof(id), "SN-%02u", (unsigned)i);
+        make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, id);
+        drone_tracker_merge_data(idx, &uas);
+    }
+    make_tracker_frame(&frame, 0xE0, RID_TRANSPORT_WIFI_BEACON, 102 * S);
+    ok &= tracker_check(drone_tracker_update(&frame, &idx) == DRONE_UPDATE_NEW, "6 anonymous replaced");
+    ok &= tracker_check(drone_tracker_get_count() == DRONE_TRACKER_MAX_DRONES &&
+                        drone_tracker_get_table_full_count() == 0, "6 count 32, not full");
+
+    // 7. The new drone gets a UAS ID -> all 32 have one -> the next new drone is dropped
+    make_basic_id(&uas, ODID_IDTYPE_SERIAL_NUMBER, "SN-E0");
+    drone_tracker_merge_data(idx, &uas);
+    make_tracker_frame(&frame, 0xE1, RID_TRANSPORT_WIFI_BEACON, 103 * S);
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_TABLE_FULL &&
+                        drone_tracker_get_table_full_count() == 1, "7 drones with UAS ID kept");
+
+    // 8. 61 s later all old records are expired -> the new drone gets a record
+    make_tracker_frame(&frame, 0xE2, RID_TRANSPORT_WIFI_BEACON, 164 * S);
+    ok &= tracker_check(drone_tracker_update(&frame, NULL) == DRONE_UPDATE_NEW &&
+                        drone_tracker_get_count() == 1, "8 expired records freed");
+
+    ESP_LOGI(TAG, "Tracker expire test: %s", ok ? "PASSED" : "FAILED");
+    drone_tracker_init();            // leave an empty table
+}
 static void rid_task(void *arg)
 {
     QueueHandle_t queue = (QueueHandle_t)arg;
@@ -511,6 +579,7 @@ void app_main(void)
     test_tracker_counter();
     test_tracker_merge_data();
     test_tracker_merge_records();
+    test_tracker_expire();
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());

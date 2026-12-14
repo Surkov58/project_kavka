@@ -13,6 +13,9 @@
 #define DRONE_TRACKER_TRANSPORT_COUNT 4
 // BLE 4 sends single messages; each message type 0x0 to 0x5 has its own counter
 #define DRONE_TRACKER_BLE4_MSG_TYPES  6
+// Default time after the last frame when a drone is removed. The standard does not
+// set it; it must cover a full Wi-Fi channel round (9.6 s) and the Wi-Fi/BLE switching.
+#define DRONE_TRACKER_DEFAULT_TIMEOUT_US (60LL * 1000 * 1000)   // 60 s
 
 // Counter slots: one for beacon, NAN and BLE 5, one per message type for BLE 4
 typedef enum {
@@ -68,4 +71,11 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
 // If uas has a Basic ID, other records with the same UAS ID are merged into this one.
 // Returns false if uas is NULL or index is not a used record.
 bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas);
+// Set the time after the last frame when a drone is removed (microseconds).
+// drone_tracker_init() sets DRONE_TRACKER_DEFAULT_TIMEOUT_US.
+void drone_tracker_set_timeout(int64_t timeout_us);
+// Free records not seen for the timeout. Returns the number of freed records.
+uint32_t drone_tracker_expire(int64_t now_us);
+// True if the record has a UAS ID (a valid Basic ID)
+bool drone_tracker_has_uas_id(const drone_record_t *rec);
 #endif

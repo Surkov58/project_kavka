@@ -5,11 +5,13 @@
 static drone_record_t s_drones[DRONE_TRACKER_MAX_DRONES];
 // New drones not stored because the table was full
 static uint32_t s_table_full_count = 0;
-
+// Time after the last frame when a drone is removed
+static int64_t s_timeout_us = DRONE_TRACKER_DEFAULT_TIMEOUT_US;
 void drone_tracker_init(void)
 {
     memset(s_drones, 0, sizeof(s_drones));
     s_table_full_count = 0;
+    s_timeout_us = DRONE_TRACKER_DEFAULT_TIMEOUT_US;
 }
 
 uint32_t drone_tracker_get_count(void)
@@ -64,6 +66,26 @@ static int find_free(void)
     return -1;
 }
 
+// Record without UAS ID that was not seen for the longest time. Returns -1 if none.
+static int find_oldest_anonymous(void)
+{
+    for (int i = 0; i < DRONE_TRACKER_MAX_DRONES; i++) {
+        if (!s_drones[i].in_use || drone_tracker_has_uas_id(&s_drones[i])) {
+            continue;                 // free or has UAS ID, skip it
+        }
+        int oldest = i;
+        for (int j = i + 1; j < DRONE_TRACKER_MAX_DRONES; j++) {
+            if (!s_drones[j].in_use || drone_tracker_has_uas_id(&s_drones[j])) {
+                continue;
+            }
+            if (s_drones[j].last_seen_us < s_drones[oldest].last_seen_us) {
+                oldest = j;
+            }
+        }
+        return oldest;
+    }
+    return -1;
+}
 // Counter slot for the frame, or -1 if it has none
 static int counter_slot(const rid_raw_frame_t *frame)
 {
@@ -94,11 +116,18 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
     int idx = find_by_mac(frame->src_mac);
     if (idx < 0) {
         idx = find_free();
+        idx = find_free();
         if (idx < 0) {
-            s_table_full_count++;
-            return DRONE_UPDATE_TABLE_FULL;
-
+            drone_tracker_expire(frame->timestamp_us);  // 1. free expired records
+            idx = find_free();
         }
+        if (idx < 0) {
+            idx = find_oldest_anonymous();             // 2. reuse the oldest record without UAS ID
+        }
+        if (idx < 0) {
+            s_table_full_count++;                      // 3. all records are drones with UAS ID
+            return DRONE_UPDATE_TABLE_FULL;
+        }          // ř. 130 – konec "if (idx < 0)" pro plnou tabulku – správně
         memset(&s_drones[idx], 0, sizeof(s_drones[idx]));
         odid_initUasData(&s_drones[idx].uas);    // library defaults (e.g. unknown altitude)
         s_drones[idx].in_use = true;
@@ -299,4 +328,37 @@ bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas)
     }
     // Auth is not merged (message type 0x2 is reserved in EN 4709-002)
     return true;
+    
+}
+
+bool drone_tracker_has_uas_id(const drone_record_t *rec)
+{
+    if (rec == NULL) {
+        return false;
+    }
+    for (int i = 0; i < ODID_BASIC_ID_MAX_MESSAGES; i++) {
+        if (rec->uas.BasicIDValid[i] && uas_id_usable(&rec->uas.BasicID[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void drone_tracker_set_timeout(int64_t timeout_us)
+{
+    if (timeout_us > 0) {
+        s_timeout_us = timeout_us;
+    }
+}
+
+uint32_t drone_tracker_expire(int64_t now_us)
+{
+    uint32_t freed = 0;
+    for (int i =0; i < DRONE_TRACKER_MAX_DRONES; i++) {
+        if (s_drones[i].in_use && now_us - s_drones[i].last_seen_us >= s_timeout_us) {
+            s_drones[i].in_use = false;
+            freed++;
+        }
+    }
+    return freed;
 }
