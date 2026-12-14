@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 set(EXTRA_COMPONENT_DIRS "../components")
 
 # Components whose "test" folder is built into this app
-set(TEST_COMPONENTS "drone_tracker" CACHE STRING "Components to test")
+set(TEST_COMPONENTS "drone_tracker" "rid_parser" "wifi_rx" "ble_rx")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # Build only what the tests need (no Wi-Fi, no Bluetooth)

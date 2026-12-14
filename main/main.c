@@ -4,7 +4,6 @@
 #include "esp_event.h"
 #include "nvs_flash.h"
 #include "wifi_rx.h"
-#include <string.h>
 #include "rid_parser.h"
 #include "freertos/queue.h"
 #include "ble_rx.h"
@@ -16,143 +15,6 @@
 #define RID_TASK_WAIT_MS  1000   // max wait for a frame; then old drones are expired
 static const char *TAG = "main";
 
-// Build a fake beacon with one RID element and test the whole path
-static void test_find_rid(QueueHandle_t queue)
-{
-    uint8_t frame[128] = {0};
-    size_t pos = 0;
-
-    frame[0] = 0x80;                 // beacon (rest of header stays 0)
-    pos = 36;                        // elements start here
-
-    frame[pos++] = 0x00;             // SSID element
-    frame[pos++] = 4;
-    memcpy(&frame[pos], "TEST", 4);
-    pos += 4;
-
-    frame[pos++] = 0xDD;             // RID element (vendor specific)
-    frame[pos++] = 8 + 1 * 25;       // length for N = 1
-    frame[pos++] = 0xFA;             // CID
-    frame[pos++] = 0x0B;
-    frame[pos++] = 0xBC;
-    frame[pos++] = 0x0D;             // vendor type
-    frame[pos++] = 0x07;             // message counter
-    frame[pos++] = 0xF2;             // pack header: type 0xF, version 2
-    frame[pos++] = 25;               // single message size
-    frame[pos++] = 1;                // number of messages
-    frame[pos++] = 0x02;             // Basic ID message
-    frame[pos++] = 0x12;
-    memcpy(&frame[pos], "TEST1234567890ABCDEF", 20);
-    pos += 20 + 3;                   // ID + 3 reserved bytes (already 0)
-
-    uint8_t counter;
-    const uint8_t *pack;
-    size_t pack_len;
-    if (!wifi_rx_find_beacon_rid(frame, pos, &counter, &pack, &pack_len)) {
-        ESP_LOGE(TAG, "RID not found");
-        return;
-    }
-    ESP_LOGI(TAG, "RID found: counter %u, pack length %u",
-             (unsigned)counter, (unsigned)pack_len);
-
-    rid_raw_frame_t raw = {0};
-    memcpy(raw.data, pack, pack_len);
-    raw.len = pack_len;
-    raw.msg_counter = counter;
-    raw.transport = RID_TRANSPORT_WIFI_BEACON;
-
-    // Test values, so we can check the log in rid_task
-    const uint8_t test_mac[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF };
-    memcpy(raw.src_mac, test_mac, sizeof(test_mac));
-    raw.rssi = -65;
-    raw.wifi_channel = 6;
-
-    if (xQueueSend(queue, &raw, 0) != pdTRUE) {
-        ESP_LOGE(TAG, "Test frame not sent");
-    }
-}
-
-// Build a NAN frame with the library and test our NAN search
-static void test_find_nan(QueueHandle_t queue)
-{
-    static ODID_UAS_Data uas;   // big struct, keep it off the stack
-    odid_initUasData(&uas);
-    uas.BasicID[0].UAType = ODID_UATYPE_HELICOPTER_OR_MULTIROTOR;
-    uas.BasicID[0].IDType = ODID_IDTYPE_SERIAL_NUMBER;
-    strncpy(uas.BasicID[0].UASID, "TEST-NAN-01", ODID_ID_SIZE);
-    uas.BasicIDValid[0] = 1;
-
-    const char test_mac[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
-    uint8_t frame[256];
-    int frame_len = odid_wifi_build_message_pack_nan_action_frame(&uas, test_mac, 9,
-                                                                  frame, sizeof(frame));
-    if (frame_len < 0) {
-        ESP_LOGE(TAG, "NAN test frame not built");
-        return;
-    }
-
-    uint8_t counter;
-    const uint8_t *pack;
-    size_t pack_len;
-    if (!wifi_rx_find_nan_rid(frame, frame_len, &counter, &pack, &pack_len)) {
-        ESP_LOGE(TAG, "NAN RID not found");
-        return;
-    }
-    ESP_LOGI(TAG, "NAN RID found: counter %u, pack length %u",
-             (unsigned)counter, (unsigned)pack_len);
-
-    rid_raw_frame_t raw = {0};
-    memcpy(raw.data, pack, pack_len);
-    raw.len = pack_len;
-    raw.msg_counter = counter;
-    memcpy(raw.src_mac, &frame[10], sizeof(raw.src_mac));   // transmitter MAC
-    raw.transport = RID_TRANSPORT_WIFI_NAN;
-    if (xQueueSend(queue, &raw, 0) != pdTRUE) {
-        ESP_LOGE(TAG, "NAN test frame not sent");
-    }
-}
-// Build BLE advertising data with one RID message and test our BLE search
-static void test_find_ble(QueueHandle_t queue)
-{
-    uint8_t adv[40] = {0};
-    size_t pos = 0;
-
-    adv[pos++] = 0x02;           // first AD structure (flags) to test skipping
-    adv[pos++] = 0x01;
-    adv[pos++] = 0x06;
-
-    adv[pos++] = 0x1E;           // RID AD structure: length 30 (table 14)
-    adv[pos++] = 0x16;           // type: service data, 16-bit UUID
-    adv[pos++] = 0xFA;           // UUID 0xFFFA, little endian
-    adv[pos++] = 0xFF;
-    adv[pos++] = 0x0D;           // app code: direct remote ID
-    adv[pos++] = 0x05;           // message counter
-    adv[pos++] = 0x02;           // Basic ID message
-    adv[pos++] = 0x12;           // ID type 1 (serial number), UA type 2
-    memcpy(&adv[pos], "TEST-BLE-01", 11);
-    pos += 20 + 3;               // 20 B UAS ID + 3 reserved bytes (already 0)
-
-    uint8_t counter;
-    const uint8_t *msg;
-    size_t msg_len;
-    if (!ble_rx_find_rid(adv, pos, &counter, &msg, &msg_len)) {
-        ESP_LOGE(TAG, "BLE RID not found");
-        return;
-    }
-    ESP_LOGI(TAG, "BLE RID found: counter %u, message length %u",
-             (unsigned)counter, (unsigned)msg_len);
-
-    rid_raw_frame_t raw = {0};
-    memcpy(raw.data, msg, msg_len);
-    raw.len = msg_len;
-    raw.msg_counter = counter;
-    const uint8_t test_mac[6] = { 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 };
-    memcpy(raw.src_mac, test_mac, sizeof(test_mac));
-    raw.transport = RID_TRANSPORT_BLE4_LEGACY;
-    if (xQueueSend(queue, &raw, 0) != pdTRUE) {
-        ESP_LOGE(TAG, "BLE test frame not sent");
-    }
-}
 
 // Short name of the transport for the log
 static const char *rid_transport_str(rid_transport_t transport)
@@ -232,9 +94,6 @@ void app_main(void)
 
   //wifi_rx_start(6, queue);  // listen on channel 6
  // wifi_rx_start_channel_hop();
-    test_find_rid(queue);  // send a test frame to the queue
-    test_find_nan(queue);
-    test_find_ble(queue);
     while (1) {
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
