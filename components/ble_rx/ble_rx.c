@@ -5,13 +5,14 @@
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include <string.h>
-
+#include "esp_timer.h"
+#include "rid_parser.h"
 // BLE advertising data (EN 4709-002, table 14)
 #define BLE_AD_TYPE_SERVICE_DATA16  0x16   // service data, 16-bit UUID
 // After the AD type: UUID 0xFFFA (little endian FA FF), app code 0x0D, counter
 #define RID_BLE_HEADER_LEN          4
 static const uint8_t RID_BLE_UUID_AND_APP[3] = { 0xFA, 0xFF, 0x0D };
-
+#define BLE_MAC_LEN                 6
 static const char *TAG = "ble_rx";
 static QueueHandle_t s_queue = NULL;
 
@@ -19,7 +20,8 @@ static QueueHandle_t s_queue = NULL;
 static volatile uint32_t s_adv_count = 0;
 // Number of reports received on Coded PHY (BLE 5 Long Range)
 static volatile uint32_t s_coded_count = 0;
-
+// Number of RID frames lost because the queue was full
+static volatile uint32_t s_dropped_count = 0;
 // Called by NimBLE for scan results and other GAP events. Must be short.
 static int ble_rx_gap_event(struct ble_gap_event *event, void *arg)
 {
@@ -27,11 +29,53 @@ static int ble_rx_gap_event(struct ble_gap_event *event, void *arg)
         return 0;
     }
 
-    if (event->type == BLE_GAP_EVENT_EXT_DISC) {
-        s_adv_count++;
-        if (event->ext_disc.prim_phy == BLE_HCI_LE_PHY_CODED) {
-            s_coded_count++;
-        }
+    if (event->type != BLE_GAP_EVENT_EXT_DISC) {
+        return 0;                    // other GAP events are not used
+    }
+    const struct ble_gap_ext_disc_desc *disc = &event->ext_disc;
+
+    s_adv_count++;
+    if (disc->prim_phy == BLE_HCI_LE_PHY_CODED) {
+        s_coded_count++;
+    }
+
+    if (s_queue == NULL || disc->data == NULL) {
+        return 0;
+    }
+    // Extended advertising data can come in parts; use only complete data
+    if (disc->data_status != BLE_GAP_EXT_ADV_DATA_STATUS_COMPLETE) {
+        return 0;
+    }
+
+    uint8_t counter;
+    const uint8_t *msg;
+    size_t msg_len;
+    if (!ble_rx_find_rid(disc->data, disc->length_data, &counter, &msg, &msg_len)) {
+        return 0;                    // no RID message found
+    }
+    if (msg_len > RID_RAW_FRAME_MAX_LEN) {
+        return 0;                    // too long for our frame
+    }
+
+    rid_raw_frame_t frame = {0};
+    memcpy(frame.data, msg, msg_len);
+    frame.len = msg_len;
+    frame.msg_counter = counter;
+    // NimBLE keeps the address in reverse order (least significant byte first)
+    for (int i = 0; i < BLE_MAC_LEN; i++) {
+        frame.src_mac[i] = disc->addr.val[BLE_MAC_LEN - 1 - i];
+    }
+    frame.rssi = disc->rssi;
+    frame.wifi_channel = 0;          // not used for BLE
+    if (disc->props & BLE_HCI_ADV_LEGACY_MASK) {
+        frame.transport = RID_TRANSPORT_BLE4_LEGACY;
+    } else {
+        frame.transport = RID_TRANSPORT_BLE5;
+    }
+    frame.timestamp_us = esp_timer_get_time();
+
+    if (xQueueSend(s_queue, &frame, 0) != pdTRUE) {
+        s_dropped_count++;
     }
 
     return 0;
@@ -148,4 +192,9 @@ bool ble_rx_find_rid(const uint8_t *data, size_t len,
         offset += 1 + ad_len;        // jump to the next AD structure
     }
     return false;
+}
+
+uint32_t ble_rx_get_dropped_count(void)
+{
+    return s_dropped_count;
 }

@@ -15,6 +15,8 @@ uint32_t ble_rx_get_adv_count(void);
 // Number of reports received on Coded PHY (BLE 5 Long Range)
 uint32_t ble_rx_get_coded_count(void);
 
+// Number of BLE RID frames lost because the queue was full
+uint32_t ble_rx_get_dropped_count(void);
 // Find the RID message in BLE advertising data (AD structures).
 // Returns true if found: *counter = message counter,
 // *msg = start of the message (or message pack), *msg_len = its length.

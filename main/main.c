@@ -221,8 +221,9 @@ void app_main(void)
         ESP_LOGI(TAG, "Beacons received: %lu", (unsigned long)wifi_rx_get_beacon_count());
         ESP_LOGI(TAG, "Action frames received: %lu", (unsigned long)wifi_rx_get_action_count());
         ESP_LOGI(TAG, "RID frames dropped: %lu", (unsigned long)wifi_rx_get_dropped_count());
-         ESP_LOGI(TAG, "BLE adv reports: %lu", (unsigned long)ble_rx_get_adv_count());
-         ESP_LOGI(TAG, "BLE Coded PHY reports: %lu", (unsigned long)ble_rx_get_coded_count());
+        ESP_LOGI(TAG, "BLE adv reports: %lu", (unsigned long)ble_rx_get_adv_count());
+        ESP_LOGI(TAG, "BLE Coded PHY reports: %lu", (unsigned long)ble_rx_get_coded_count());
+        ESP_LOGI(TAG, "BLE RID frames dropped: %lu", (unsigned long)ble_rx_get_dropped_count());
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
