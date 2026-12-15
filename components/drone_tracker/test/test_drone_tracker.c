@@ -384,3 +384,42 @@ TEST_CASE("full table: anonymous replaced, drones with UAS ID kept", "[drone_tra
     TEST_ASSERT_EQUAL(DRONE_UPDATE_NEW, drone_tracker_update(&s_frame, NULL));
     TEST_ASSERT_EQUAL_UINT32(1, drone_tracker_get_count());
 }
+
+/* ---------- Mutex step: copy of a record for the display ---------- */
+
+static drone_record_t s_copy;       // about 1 KB, keep it off the stack
+
+TEST_CASE("copy: the record is copied with its data", "[drone_tracker]")
+{
+    uint32_t index = 0;
+    drone_tracker_init();
+    make_frame(&s_frame, 0x01, RID_TRANSPORT_BLE5, 1000);
+    drone_tracker_update(&s_frame, &index);
+    make_basic_id(&s_uas, ODID_IDTYPE_SERIAL_NUMBER, "SN-COPY-1");
+    TEST_ASSERT_TRUE(drone_tracker_merge_data(index, &s_uas));
+
+    memset(&s_copy, 0, sizeof(s_copy));
+    TEST_ASSERT_TRUE(drone_tracker_copy(index, &s_copy));
+    TEST_ASSERT_TRUE(s_copy.in_use);
+    TEST_ASSERT_TRUE(drone_tracker_has_uas_id(&s_copy));
+    TEST_ASSERT_EQUAL_STRING("SN-COPY-1", s_copy.uas.BasicID[0].UASID);
+    TEST_ASSERT_EQUAL_INT8(-50, s_copy.last_rssi);
+
+    // The copy does not change when the table changes later
+    odid_initUasData(&s_uas);
+    s_uas.LocationValid = 1;
+    s_uas.Location.Latitude = 49.8;
+    TEST_ASSERT_TRUE(drone_tracker_merge_data(index, &s_uas));
+    TEST_ASSERT_FALSE(s_copy.uas.LocationValid);
+}
+
+TEST_CASE("copy: wrong arguments are rejected", "[drone_tracker]")
+{
+    uint32_t index = 0;
+    drone_tracker_init();
+    make_frame(&s_frame, 0x01, RID_TRANSPORT_BLE5, 1000);
+    drone_tracker_update(&s_frame, &index);
+    TEST_ASSERT_FALSE(drone_tracker_copy(index, NULL));
+    TEST_ASSERT_FALSE(drone_tracker_copy(DRONE_TRACKER_MAX_DRONES, &s_copy));
+    TEST_ASSERT_FALSE(drone_tracker_copy(index + 1, &s_copy));     // free record
+}

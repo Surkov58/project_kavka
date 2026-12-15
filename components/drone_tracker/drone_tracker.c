@@ -1,5 +1,7 @@
 #include "drone_tracker.h"
 #include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 // The drone table (static = visible only in this file)
 static drone_record_t s_drones[DRONE_TRACKER_MAX_DRONES];
@@ -7,8 +9,24 @@ static drone_record_t s_drones[DRONE_TRACKER_MAX_DRONES];
 static uint32_t s_table_full_count = 0;
 // Time after the last frame when a drone is removed
 static int64_t s_timeout_us = DRONE_TRACKER_DEFAULT_TIMEOUT_US;
+// Mutex for the table: rid_task writes, the display task reads
+static StaticSemaphore_t s_lock_buffer;     // memory for the mutex (no malloc)
+static SemaphoreHandle_t s_lock = NULL;
+
+static void tracker_lock(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);  // with portMAX_DELAY it waits until it gets the mutex
+}
+
+static void tracker_unlock(void)
+{
+    xSemaphoreGive(s_lock);
+}
 void drone_tracker_init(void)
 {
+        if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateMutexStatic(&s_lock_buffer);  // only once (tests call init many times)
+    }
     memset(s_drones, 0, sizeof(s_drones));
     s_table_full_count = 0;
     s_timeout_us = DRONE_TRACKER_DEFAULT_TIMEOUT_US;
@@ -17,11 +35,13 @@ void drone_tracker_init(void)
 uint32_t drone_tracker_get_count(void)
 {
     uint32_t count = 0;
+    tracker_lock();
     for (uint32_t i = 0; i < DRONE_TRACKER_MAX_DRONES; i++) {
         if (s_drones[i].in_use) {
             count++;
         }
     }
+    tracker_unlock();
     return count;
 }
 
@@ -33,9 +53,26 @@ const drone_record_t *drone_tracker_get(uint32_t index)
     return &s_drones[index];
 }
 
+bool drone_tracker_copy(uint32_t index, drone_record_t *out)
+{
+    if (out == NULL || index >= DRONE_TRACKER_MAX_DRONES) {
+        return false;
+    }
+    tracker_lock();
+    if (!s_drones[index].in_use) {
+        tracker_unlock();
+        return false;
+    }
+    memcpy(out, &s_drones[index], sizeof(*out));
+    tracker_unlock();
+    return true;
+}
 uint32_t drone_tracker_get_table_full_count(void)
 {
-    return s_table_full_count;
+    tracker_lock();
+    uint32_t count = s_table_full_count;
+    tracker_unlock();
+    return count;
 }
 
 // Find the record that already has this MAC for some transport. Returns -1 if none.
@@ -106,6 +143,19 @@ static int counter_slot(const rid_raw_frame_t *frame)
     default:                        return -1;
 }
 }
+
+// Free expired records. The caller must hold the lock.
+static uint32_t expire_unlocked(int64_t now_us)
+{
+    uint32_t freed = 0;
+    for (int i = 0; i < DRONE_TRACKER_MAX_DRONES; i++) {
+        if (s_drones[i].in_use && now_us - s_drones[i].last_seen_us >= s_timeout_us) {
+            s_drones[i].in_use = false;
+            freed++;
+        }
+    }
+    return freed;
+}
 drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_t *out_index)
 {
     if (frame == NULL || frame->transport >= DRONE_TRACKER_TRANSPORT_COUNT) {
@@ -113,12 +163,12 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
     }
 
     drone_update_status_t status = DRONE_UPDATE_EXISTING;
+    tracker_lock();
     int idx = find_by_mac(frame->src_mac);
     if (idx < 0) {
         idx = find_free();
-        idx = find_free();
         if (idx < 0) {
-            drone_tracker_expire(frame->timestamp_us);  // 1. free expired records
+            expire_unlocked(frame->timestamp_us);  // 1. free expired records
             idx = find_free();
         }
         if (idx < 0) {
@@ -126,8 +176,9 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
         }
         if (idx < 0) {
             s_table_full_count++;                      // 3. all records are drones with UAS ID
+            tracker_unlock();
             return DRONE_UPDATE_TABLE_FULL;
-        }          // ř. 130 – konec "if (idx < 0)" pro plnou tabulku – správně
+        }
         memset(&s_drones[idx], 0, sizeof(s_drones[idx]));
         odid_initUasData(&s_drones[idx].uas);    // library defaults (e.g. unknown altitude)
         s_drones[idx].in_use = true;
@@ -156,6 +207,7 @@ drone_update_status_t drone_tracker_update(const rid_raw_frame_t *frame, uint32_
     if (out_index != NULL) {
         *out_index = (uint32_t)idx;
     }
+    tracker_unlock();
     return status;
 }
 
@@ -285,7 +337,12 @@ static void merge_record_into(drone_record_t *curr, const drone_record_t *other)
 }
 bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas)
 {
-    if (uas == NULL || index >= DRONE_TRACKER_MAX_DRONES || !s_drones[index].in_use) {
+    if (uas == NULL || index >= DRONE_TRACKER_MAX_DRONES) {
+        return false;                    // bad arguments, the table is not touched
+    }
+    tracker_lock();
+    if (!s_drones[index].in_use) {       // reading the table needs the lock
+        tracker_unlock();
         return false;
     }
     ODID_UAS_Data *dst = &s_drones[index].uas;
@@ -327,6 +384,7 @@ bool drone_tracker_merge_data(uint32_t index, const ODID_UAS_Data *uas)
         }
     }
     // Auth is not merged (message type 0x2 is reserved in EN 4709-002)
+    tracker_unlock();
     return true;
     
 }
@@ -347,18 +405,16 @@ bool drone_tracker_has_uas_id(const drone_record_t *rec)
 void drone_tracker_set_timeout(int64_t timeout_us)
 {
     if (timeout_us > 0) {
+        tracker_lock();
         s_timeout_us = timeout_us;
+        tracker_unlock();
     }
 }
 
 uint32_t drone_tracker_expire(int64_t now_us)
 {
-    uint32_t freed = 0;
-    for (int i =0; i < DRONE_TRACKER_MAX_DRONES; i++) {
-        if (s_drones[i].in_use && now_us - s_drones[i].last_seen_us >= s_timeout_us) {
-            s_drones[i].in_use = false;
-            freed++;
-        }
-    }
+    tracker_lock();
+    uint32_t freed = expire_unlocked(now_us);
+    tracker_unlock();
     return freed;
 }

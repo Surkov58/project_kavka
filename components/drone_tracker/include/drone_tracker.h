@@ -59,6 +59,9 @@ void drone_tracker_init(void);
 uint32_t drone_tracker_get_count(void);
 // Record at table position index (0 to MAX-1); NULL if out of range or not in use
 const drone_record_t *drone_tracker_get(uint32_t index);
+// Copy the record at table position index into *out (safe from any task).
+// Returns false if index is out of range, the record is not in use or out is NULL.
+bool drone_tracker_copy(uint32_t index, drone_record_t *out);
 // How many new drones were not stored because the table was full
 uint32_t drone_tracker_get_table_full_count(void);
 // Find the record for the frame's MAC (any transport) or create a new one.
