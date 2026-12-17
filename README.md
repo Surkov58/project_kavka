@@ -84,7 +84,9 @@ The board prints `PASS` or `FAIL` for each test and a summary at the end.
 
 ## License
 
-Apache License 2.0 – see [LICENSE](LICENSE).
+Copyright 2026 Martin Hájek
+
+Licensed under the Apache License 2.0 – see [LICENSE](LICENSE).
 The opendroneid-core-c library is also under Apache 2.0.
 
 ## Author
